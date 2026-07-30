@@ -10,6 +10,10 @@ const { IS_SMOKE_TEST, setupSmokeEnvironment, runSmokeTest } = require('./smoke'
 
 setupSmokeEnvironment();
 app.setName('CoinFlow');
+// Windows 开始菜单 / 任务栏 / 搜索 用 AppUserModelID 关联正确的应用身份与图标。
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.lingcang.coinflow');
+}
 // 真实账本不再放在 Electron/Chromium profile 中。
 // 渲染层通过 coinflow:ledger-* IPC 读写 Documents\CoinFlow\Ledger\coinflow-ledger.json；
 // userData 只保留窗口状态、WebView 缓存、旧 IndexedDB 迁移源等非权威数据。

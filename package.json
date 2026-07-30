@@ -1,6 +1,6 @@
 {
   "name": "coinflow",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "Electron-first 桌面端本地记账应用",
   "main": "desktop/main.js",
   "scripts": {
@@ -40,6 +40,7 @@
       "index.html",
       "package.json"
     ],
+    "afterPack": "scripts/after-pack-win-icon.js",
     "win": {
       "icon": "assets/icons/icon.ico",
       "signAndEditExecutable": false,

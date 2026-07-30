@@ -59,6 +59,7 @@ git commit -m "feat/fix: 简要描述你修改的模块和原因"
 
 ## 📅 版本迭代历史与待办 (Backlog)
 
+* **V1.1.8**：修复 Windows 搜索/开始菜单显示 Electron 默认图标——打包后用 rcedit 把 `assets/icons/icon.ico` 与产品元数据写入 `CoinFlow.exe`（本机无法用 `signAndEditExecutable` 因 winCodeSign 解压 symlink 需特权）；同步开始菜单快捷方式；`setAppUserModelId('com.lingcang.coinflow')`。
 * **V1.1.7**：稳定性与性能大修——①账本安全加固：Backups\ 每日轮换快照（保留 14 天）、大幅缩水写入前自动落 pre-shrink 快照、损坏文件隔离保存、主进程写入串行化；②修复三类"卡死"：原生 confirm 导致窗口失焦无法输入（改为应用内确认弹窗）、账本首读失败后全应用永久瘫痪（改为可重试）、分类删除竞态清空用户输入导致默认分类无法恢复；③性能：静态表面移除 backdrop-filter 毛玻璃（视觉基本不变）、超预算光晕改 opacity 动画消除空闲持续重绘、月度数据区间缓存、圆环图更新不再重放入场动画并自愈尺寸脱节、主进程渲染日志泄漏修复。
 * **V1.1.6 (计划发布)**：弃用腾讯云 COS 更新源，改用 GitHub Releases；存量 1.1.x 客户端需手动安装一次 1.1.6 才能切到 GitHub 自动更新链路。
 * **V1.1.5**：权威账本迁移到 `Documents\CoinFlow\Ledger\coinflow-ledger.json`，IndexedDB 仅保留为旧数据迁移源/浏览器兜底。
