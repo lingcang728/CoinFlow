@@ -440,7 +440,7 @@ function withTimeout(promise, timeoutMs, message) {
 }
 
 // 把 electron-updater 抛出的原始错误（含堆栈、COS XML、request-id）归一成
-// 一句简短、家人也看得懂的中文提示，避免把整段技术细节暴露到「关于」面板。
+// 一句简短、普通用户也看得懂的中文提示，避免把整段技术细节暴露到「关于」面板。
 function describeUpdateError(error) {
   const statusCode = error && error.statusCode;
   const rawMessage = (error && error.message) || String(error || '');

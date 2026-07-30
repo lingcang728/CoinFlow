@@ -170,14 +170,14 @@
 
 ## 2026-06-02 NSIS Installer + In-App Auto-Update (electron-updater)
 
-- Reversed the short-lived green-folder (`dir`) distribution in favor of an NSIS one-click installer with in-app auto-update, per the owner's decision (data must survive every rebuild/update with zero manual migration; family needs painless one-click updates; mainland-China-friendly download source).
+- Reversed the short-lived green-folder (`dir`) distribution in favor of an NSIS one-click installer with in-app auto-update, per the owner's decision (data must survive every rebuild/update with zero manual migration; painless one-click updates; mainland-China-friendly download source).
 - `package.json`: bumped `1.0.4` → `1.0.5`; `build.win.target` `dir` → `nsis`; added `nsis` block (`oneClick:true`, `perMachine:false`, `createDesktopShortcut`, `createStartMenuShortcut`, `deleteAppDataOnUninstall:false`, `artifactName: CoinFlow-Setup-${version}.exe`); added `build.publish` (provider `generic`, placeholder CDN url for 国内对象存储); `build:desktop` `--win dir` → `--win nsis`; added `electron-updater` dependency (installed, resolved ^6.8.3).
 - `desktop/main.js`: removed the packaged folder-local `userData` override so data lives in the default `%APPDATA%\CoinFlow` again (auto-update never touches it → data always preserved). Integrated `electron-updater`: `wireAutoUpdater()` forwards `checking/available/download-progress/downloaded/error` to all renderers via `coinflow:update-status`; IPC handlers `coinflow:get-app-info`, `coinflow:check-update` (no-op `{state:'dev'}` when not packaged), `coinflow:quit-and-install`.
 - `desktop/preload.js`: exposed `coinflowDesktop.getAppInfo()` and `coinflowUpdater.{check,quitAndInstall,onStatus}`.
 - UI: added an "关于 CoinFlow" modal (`#modal-about`) with version display + "检查更新" button + status line + "立即重启并安装" button; new `js/about.js` drives the check/download/restart flow and degrades gracefully in dev/browser; `js/app.js` "关于" sidebar button now opens the modal; added `.about-*` styles to `css/desktop.css`.
 - `scripts/clean-release-artifacts.ps1`: rewritten to keep only the current `CoinFlow-Setup-<version>.exe` + `.blockmap` + `latest.yml` + `win-unpacked/`, removing stale installers/blockmaps and `builder-debug.yml`.
 - Updated `agents.md` packaging rule (#4) + backlog (V1.0.5) to the NSIS + auto-update model and the `%APPDATA%` data-persistence contract. Added `自动更新发布指南.md` (one-time OSS setup + per-release upload steps + first-install + caveats).
-- Removed the obsolete green-folder family ZIP (`Desktop\CoinFlow-给家人-v1.0.4.zip`); the family distributable is now the installer.
+- Removed the obsolete green-folder ZIP distributable; the only shipping artifact is the NSIS installer.
 - Verification:
   - `node --check` passed for `desktop/main.js`, `desktop/preload.js`, `js/about.js`, `js/app.js`.
   - Source `npm run smoke:desktop` passed all stages and all six layout checks with `COINFLOW_SMOKE_RESULT` success (electron-updater require + new About modal did not regress boot/layout).
@@ -264,7 +264,7 @@
 - Split desktop packaging scripts:
   - `npm run build:desktop` builds locally with `--publish never`.
   - `npm run release:desktop` publishes with `--publish always` and requires a `GH_TOKEN` in the environment.
-- Documented the update-chain tradeoff: existing 1.1.x installs have COS baked into `resources\app-update.yml`, so 1.1.6 must be installed manually once for family users; later versions will update from GitHub Releases.
+- Documented the update-chain tradeoff: existing 1.1.x installs have COS baked into `resources\app-update.yml`, so 1.1.6 must be installed manually once; later versions will update from GitHub Releases.
 
 ## 2026-06-29 Data Safety, Edit Stability, and GitHub Release Prep (1.1.6)
 

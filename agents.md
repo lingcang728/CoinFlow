@@ -36,7 +36,7 @@
      1. `latest.yml`（必须是当前版本，否则检测不到新版本）
      2. `CoinFlow-Setup-<version>.exe`（安装包）
      3. `CoinFlow-Setup-<version>.exe.blockmap`（增量更新差分）
-     `electron-builder` 的 GitHub provider 默认生成 draft Release；家人端看不到 draft，必须人工确认后发布。已安装的 1.1.x 存量客户端仍指向旧 COS 更新源，无法自动迁移到 GitHub；1.1.6 需手动重装一次，之后才走 GitHub 自动更新。
+     `electron-builder` 的 GitHub provider 默认生成 draft Release；draft 对外不可见，必须人工确认后发布为正式 Release。已安装的 1.1.x 存量客户端若仍指向旧 COS 更新源，无法自动迁移到 GitHub；1.1.6 需手动重装一次，之后才走 GitHub 自动更新。
 
 ---
 

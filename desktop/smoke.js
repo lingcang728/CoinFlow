@@ -491,7 +491,7 @@ async function runSmokeTest(mainWindow) {
           '2026-05-21,房贷,1200.00,月供',
           '2026-05-20,红包,66.00,家庭红包'
         ].join('\\n');
-        const genericFile = new File([new Blob(['\\uFEFF' + genericCsv], { type: 'text/csv;charset=utf-8' })], 'family-generic.csv', { type: 'text/csv' });
+        const genericFile = new File([new Blob(['\\uFEFF' + genericCsv], { type: 'text/csv;charset=utf-8' })], 'generic-import.csv', { type: 'text/csv' });
         const genericImport = await window.CoinFlowExcel.importFromCSV(genericFile);
 
         document.body.classList.remove('quick-add-open');

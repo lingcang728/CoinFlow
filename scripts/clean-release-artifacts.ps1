@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 
 # NSIS 安装版 + 自动更新分发：本次打包产物包含安装包、自动更新元数据与中间套包。
 # 本脚本清理 release\ 历史残留，只保留「当前版本」自动更新所需的文件：
-#   - CoinFlow-Setup-<version>.exe            安装包（也是家人下载的安装文件）
+#   - CoinFlow-Setup-<version>.exe            安装包
 #   - CoinFlow-Setup-<version>.exe.blockmap   增量更新差分索引
 #   - latest.yml                              electron-updater 读取的更新清单
 #   - win-unpacked\                           打包中间产物（开发自测用）
