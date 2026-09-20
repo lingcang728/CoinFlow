@@ -1,19 +1,21 @@
 {
   "name": "coinflow",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "description": "Electron-first 桌面端本地记账应用",
   "main": "desktop/main.js",
   "scripts": {
     "dev": "electron .",
     "desktop": "electron .",
     "start": "electron .",
-    "build:desktop": "set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/&& electron-builder --win nsis --publish never",
-    "release:desktop": "set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/&& electron-builder --win nsis --publish always",
+    "prebuild:desktop": "node scripts/verify-vendor.js",
+    "build:desktop": "electron-builder --win nsis --publish never",
+    "prerelease:desktop": "node scripts/verify-vendor.js",
+    "release:desktop": "electron-builder --win nsis --publish always",
     "postbuild:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean-release-artifacts.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-desktop-shortcut.ps1",
+    "postrelease:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean-release-artifacts.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-desktop-shortcut.ps1",
     "shortcut:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-desktop-shortcut.ps1",
-    "smoke:desktop": "set COINFLOW_SMOKE_TEST=1&& electron .",
-    "install:electron": "set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/&& node node_modules/electron/install.js",
-    "postinstall": "set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/&& node node_modules/electron/install.js"
+    "smoke:desktop": "electron . --coinflow-smoke",
+    "install:electron": "node node_modules/electron/install.js"
   },
   "keywords": [
     "desktop",
@@ -32,8 +34,10 @@
     },
     "files": [
       "assets/**/*",
+      "!assets/icons/icon_old_backup.ico",
       "css/**/*",
       "desktop/**/*",
+      "!desktop/smoke.js",
       "js/**/*",
       "vendor/**/*",
       "favicon.png",
@@ -60,6 +64,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false,
+      "installerIcon": "assets/icons/icon.ico",
+      "uninstallerIcon": "assets/icons/icon.ico",
       "artifactName": "CoinFlow-Setup-${version}.exe",
       "shortcutName": "CoinFlow"
     },
@@ -70,11 +76,11 @@
     }
   },
   "dependencies": {
-    "electron-updater": "^6.8.3"
+    "electron-updater": "^6.8.9"
   },
   "devDependencies": {
-    "electron": "^42.3.0",
-    "electron-builder": "^26.8.1",
+    "electron": "^42.11.6",
+    "electron-builder": "^26.15.3",
     "sharp": "^0.34.5"
   }
 }

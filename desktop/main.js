@@ -1,4 +1,5 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } = require('electron');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -6,7 +7,17 @@ const { pathToFileURL } = require('url');
 const { autoUpdater } = require('electron-updater');
 
 const APP_SCHEME = 'coinflow';
-const { IS_SMOKE_TEST, setupSmokeEnvironment, runSmokeTest } = require('./smoke');
+// 冒烟测试模块只在未打包环境加载：安装包不携带 smoke.js，且打包后 COINFLOW_SMOKE_* 环境变量一律无效。
+let IS_SMOKE_TEST = false;
+let setupSmokeEnvironment = () => {};
+let runSmokeTest = () => {};
+if (!app.isPackaged) {
+  try {
+    ({ IS_SMOKE_TEST, setupSmokeEnvironment, runSmokeTest } = require('./smoke'));
+  } catch (error) {
+    console.warn('[Smoke] Failed to load smoke module:', error);
+  }
+}
 
 setupSmokeEnvironment();
 app.setName('CoinFlow');
@@ -27,8 +38,8 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       supportFetchAPI: true,
-      corsEnabled: true,
-      allowServiceWorkers: true
+      corsEnabled: false,
+      allowServiceWorkers: false
     }
   }
 ]);
@@ -49,14 +60,18 @@ function resolveAppFile(requestUrl) {
 }
 
 async function registerLocalProtocol() {
-  protocol.handle(APP_SCHEME, (request) => {
-    const targetPath = resolveAppFile(request.url);
+  protocol.handle(APP_SCHEME, async (request) => {
+    try {
+      const targetPath = resolveAppFile(request.url);
 
-    if (!targetPath) {
-      return new Response('Not found', { status: 404 });
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        return new Response('Not found', { status: 404 });
+      }
+
+      return await net.fetch(pathToFileURL(targetPath).toString());
+    } catch (error) {
+      return new Response('Bad request', { status: 400 });
     }
-
-    return net.fetch(pathToFileURL(targetPath).toString());
   });
 }
 
@@ -97,12 +112,95 @@ function createMainWindow() {
     });
   }
 
+  // 外链一律交给系统浏览器且只放行 https/mailto；其余 scheme（file:、shell:、自定义协议）拒绝。
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+        shell.openExternal(url).catch(() => {});
+      }
+    } catch (_error) {}
     return { action: 'deny' };
   });
 
-  mainWindow.loadURL(`${APP_SCHEME}://app/index.html`);
+  // 窗口只允许停留在本地 coinflow:// 页面；任何跳转到外部 URL 的导航一律拦截。
+  mainWindow.webContents.on('will-navigate', (event) => {
+    if (!event.url.startsWith(`${APP_SCHEME}://`)) {
+      event.preventDefault();
+    }
+  });
+
+  // 渲染层出问题时的恢复路径：加载失败重试一次，仍失败或渲染进程崩溃/长时间无响应则弹窗让用户选择。
+  let loadFailureRetried = false;
+  let recoveryPromptOpen = false;
+  let windowClosing = false;
+  mainWindow.on('close', () => {
+    windowClosing = true;
+  });
+  const promptRecovery = async (title, detail, allowWait = false) => {
+    if (IS_SMOKE_TEST || recoveryPromptOpen || windowClosing || mainWindow.isDestroyed()) return;
+    recoveryPromptOpen = true;
+    try {
+      const buttons = allowWait ? ['继续等待', '重新加载', '退出应用'] : ['重新加载', '退出应用'];
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'error',
+        title: 'CoinFlow',
+        message: title,
+        detail,
+        buttons,
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      });
+      if (mainWindow.isDestroyed()) return;
+      const chosen = buttons[response];
+      if (chosen === '重新加载') {
+        mainWindow.reload();
+      } else if (chosen === '退出应用') {
+        app.quit();
+      }
+    } catch (error) {
+      console.warn('[Window] Recovery prompt failed:', error);
+    } finally {
+      recoveryPromptOpen = false;
+    }
+  };
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    loadFailureRetried = false;
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return; // -3 = ERR_ABORTED，被新加载主动中断，不算失败
+    if (!loadFailureRetried) {
+      loadFailureRetried = true;
+      setTimeout(() => {
+        if (!mainWindow.isDestroyed()) {
+          mainWindow.loadURL(`${APP_SCHEME}://app/index.html`).catch(() => {});
+        }
+      }, 800);
+      return;
+    }
+    promptRecovery('界面加载失败', `错误码 ${errorCode} ${errorDescription || ''}`.trim());
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    const reason = details && details.reason ? details.reason : 'unknown';
+    if (reason === 'clean-exit' || windowClosing) return; // 主动 reload/关闭时的正常退出
+    if (IS_SMOKE_TEST) {
+      if (!mainWindow.isDestroyed()) {
+        mainWindow.reload();
+      }
+      return;
+    }
+    promptRecovery('界面进程异常退出', `原因：${reason}。账本数据保存在 Documents 目录，不受影响。`);
+  });
+
+  mainWindow.webContents.on('unresponsive', () => {
+    promptRecovery('界面长时间无响应', '可以继续等待其恢复，或重新加载界面（账本数据不受影响）。', true);
+  });
+
+  mainWindow.loadURL(`${APP_SCHEME}://app/index.html`).catch(() => {});
   activeMainWindow = mainWindow;
   mainWindow.on('closed', () => {
     if (activeMainWindow === mainWindow) {
@@ -136,13 +234,37 @@ function normalizeSaveData(data, encoding = 'utf8') {
   throw new Error('Unsupported file payload');
 }
 
+// 渲染层传入的保存对话框 filters 只做形状白名单校验，畸形项回退到「All Files」。
+function sanitizeDialogFilters(filters) {
+  const fallback = [{ name: 'All Files', extensions: ['*'] }];
+  if (!Array.isArray(filters)) {
+    return fallback;
+  }
+  const cleaned = filters
+    .filter(item => item && typeof item.name === 'string' && Array.isArray(item.extensions))
+    .map(item => ({
+      name: item.name.slice(0, 120),
+      extensions: item.extensions
+        .filter(ext => typeof ext === 'string')
+        .map(ext => ext.replace(/[^a-zA-Z0-9*]/g, '').slice(0, 20))
+        .filter(Boolean)
+    }))
+    .filter(item => item.extensions.length > 0);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
 function registerIpcHandlers() {
+  // 读写都套超时：Documents 落在网络盘/被同步盘挂起时，fs 调用可能永不 settle，
+  // 没有超时的话渲染层会一直 pending、连「重试」都触发不了。
   ipcMain.handle('coinflow:ledger-read', async () => {
-    return readLedgerFile();
+    return withTimeout(readLedgerFile(), LEDGER_IPC_READ_TIMEOUT_MS, '读取账本超时，请检查账本目录是否可访问');
   });
 
   ipcMain.handle('coinflow:ledger-write', async (_event, payload = {}) => {
-    return writeLedgerFile(payload);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('账本写入失败：payload 必须是账本对象');
+    }
+    return withTimeout(writeLedgerFile(payload), LEDGER_IPC_WRITE_TIMEOUT_MS, '写入账本超时，请检查磁盘空间或同步盘占用');
   });
 
   ipcMain.handle('coinflow:ledger-path', () => getLedgerPaths());
@@ -150,7 +272,7 @@ function registerIpcHandlers() {
   ipcMain.handle('coinflow:save-file', async (event, payload = {}) => {
     const ownerWindow = BrowserWindow.fromWebContents(event.sender);
     const defaultPath = String(payload.defaultPath || 'CoinFlow-export.dat');
-    const filters = Array.isArray(payload.filters) ? payload.filters : [{ name: 'All Files', extensions: ['*'] }];
+    const filters = sanitizeDialogFilters(payload.filters);
     const buffer = normalizeSaveData(payload.data, payload.encoding);
 
     if (IS_SMOKE_TEST) {
@@ -189,13 +311,16 @@ function registerIpcHandlers() {
     if (!app.isPackaged) {
       return { state: 'dev' };
     }
+    if (updateDownloadInProgress || downloadedUpdateInfo) {
+      return { state: 'skipped', reason: 'update-already-in-progress' };
+    }
     try {
-      await withTimeout(
-        autoUpdater.checkForUpdates(),
+      const result = await withTimeout(
+        requestUpdateCheck(),
         30000,
         '检查更新超时，请稍后重试'
       );
-      return { state: 'checking' };
+      return { state: 'checked', version: result && result.updateInfo ? result.updateInfo.version : null };
     } catch (error) {
       const message = describeUpdateError(error);
       sendUpdateStatus({ state: 'error', message });
@@ -208,17 +333,35 @@ function registerIpcHandlers() {
     if (!app.isPackaged) {
       return { ok: false, reason: 'dev' };
     }
+    if (!downloadedUpdateInfo) {
+      sendUpdateStatus({ state: 'error', message: '更新尚未下载完成，请等待下载结束后重试' });
+      return { ok: false, reason: 'no-update' };
+    }
     setImmediate(() => autoUpdater.quitAndInstall());
     return { ok: true };
   });
 }
 
+let ledgerEnvNoticeLogged = false;
+
 function getLedgerPaths() {
-  const ledgerDir = process.env.COINFLOW_LEDGER_DIR || (
-    IS_SMOKE_TEST
-      ? path.join(app.getPath('userData'), 'Ledger')
-      : path.join(app.getPath('documents'), 'CoinFlow', 'Ledger')
-  );
+  // smoke 隔离目录优先于一切；COINFLOW_LEDGER_DIR 只在未打包的开发态生效，
+  // 防止正式安装版被残留环境变量把账本静默重定向到别处。
+  const envDir = process.env.COINFLOW_LEDGER_DIR;
+  if (envDir && !ledgerEnvNoticeLogged) {
+    ledgerEnvNoticeLogged = true;
+    if (app.isPackaged) {
+      console.warn('[Ledger] COINFLOW_LEDGER_DIR 在正式安装版中不生效，已忽略');
+    } else if (IS_SMOKE_TEST) {
+      console.warn('[Ledger] 冒烟测试使用独立账本目录，COINFLOW_LEDGER_DIR 已忽略');
+    } else {
+      console.warn(`[Ledger] COINFLOW_LEDGER_DIR 生效，账本目录改为：${envDir}`);
+    }
+  }
+
+  const ledgerDir = IS_SMOKE_TEST
+    ? path.join(app.getPath('userData'), 'Ledger')
+    : ((!app.isPackaged && envDir) || path.join(app.getPath('documents'), 'CoinFlow', 'Ledger'));
 
   return {
     ledgerDir,
@@ -230,10 +373,13 @@ function getLedgerPaths() {
 }
 
 const DAILY_BACKUP_KEEP = 14;
+const LEDGER_IPC_READ_TIMEOUT_MS = 20000;
+const LEDGER_IPC_WRITE_TIMEOUT_MS = 60000;
 
+// 秒级之外再带毫秒，避免同一秒内连续两次快照（如 corrupt + pre-shrink）撞同名互相覆盖。
 function formatStamp(date = new Date()) {
   const pad = (value) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}${String(date.getMilliseconds()).padStart(3, '0')}`;
 }
 
 // 每天第一次成功写入后，把账本快照复制到 Backups\，最多保留最近 DAILY_BACKUP_KEEP 天。
@@ -259,6 +405,30 @@ async function rotateDailyBackup(paths) {
   }
 }
 
+// pre-shrink / corrupt 快照不参与 14 天日备轮换，这里按「各保留最近 AUX_BACKUP_KEEP 份」兜底，
+// 防止长期累积（文件名内嵌时间戳，字典序即时间序）。
+const AUX_BACKUP_KEEP = 10;
+
+async function pruneAuxiliaryBackups(backupDir) {
+  try {
+    if (!fs.existsSync(backupDir)) return;
+    const entries = await fs.promises.readdir(backupDir);
+    const groups = [
+      // 时间戳为 YYYYMMDD-HHMMSSmmm；兼容旧的 \d{6} 秒级命名。
+      /^coinflow-ledger\.pre-shrink-\d{8}-\d{6,9}\.json$/,
+      /\.corrupt-\d{8}-\d{6,9}$/
+    ];
+    for (const pattern of groups) {
+      const matches = entries.filter(name => pattern.test(name)).sort();
+      for (const name of matches.slice(0, Math.max(0, matches.length - AUX_BACKUP_KEEP))) {
+        await removeIfExists(path.join(backupDir, name));
+      }
+    }
+  } catch (error) {
+    console.warn('[Ledger] Auxiliary backup pruning failed:', error);
+  }
+}
+
 // 无法解析的账本文件先原样隔离保存，绝不允许后续写入把「唯一的现场」覆盖掉。
 async function quarantineCorruptFile(filePath, paths) {
   try {
@@ -266,6 +436,7 @@ async function quarantineCorruptFile(filePath, paths) {
     await fs.promises.mkdir(paths.backupDir, { recursive: true });
     const target = path.join(paths.backupDir, `${path.basename(filePath)}.corrupt-${formatStamp()}`);
     await fs.promises.copyFile(filePath, target);
+    await pruneAuxiliaryBackups(paths.backupDir);
     return target;
   } catch (error) {
     console.warn('[Ledger] Failed to quarantine corrupt ledger:', error);
@@ -286,9 +457,47 @@ function emptyLedger() {
   };
 }
 
+// OneDrive「已知文件夹移动」会把 Documents 重定向到同步盘：账本明文全量上云，
+// 且同步冲突可能产生无人清理的“冲突副本”。读结果里带 cloudSynced 标记，
+// 由渲染层决定是否提示用户改用纯本地目录。
+function isCloudSyncedDir(ledgerDir) {
+  return /onedrive/i.test(ledgerDir);
+}
+
+// 账本目录继承 Documents 默认 ACL，本机其他登录用户（及其进程）也能读到明文账本。
+// 创建后一次性收窄为「当前用户 + SYSTEM + Administrators」完全控制、断开继承；
+// best-effort——icacls 失败只告警，不影响读写。同账户下的其他进程不在此防御范围。
+let ledgerAclHardened = false;
+function hardenLedgerDirAcl(ledgerDir) {
+  if (ledgerAclHardened || IS_SMOKE_TEST || process.platform !== 'win32') return;
+  ledgerAclHardened = true;
+  const user = process.env.USERNAME;
+  if (!user) return;
+  const domain = process.env.USERDOMAIN;
+  const principal = domain ? `${domain}\\${user}` : user;
+  // (OI)(CI) 让新建文件/子目录继续继承收窄后的权限；*SID 写法不受系统语言影响。
+  execFile('icacls', [
+    ledgerDir, '/inheritance:r', '/t', '/c', '/q',
+    '/grant:r', `${principal}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'
+  ], (error) => {
+    if (error) {
+      console.warn('[Ledger] ACL hardening skipped:', error.message);
+    }
+  });
+}
+
 async function readLedgerFile() {
+  const result = await readLedgerFileFromDisk();
+  if (isCloudSyncedDir(result.ledgerDir)) {
+    result.cloudSynced = true;
+  }
+  return result;
+}
+
+async function readLedgerFileFromDisk() {
   const paths = getLedgerPaths();
   await fs.promises.mkdir(paths.ledgerDir, { recursive: true });
+  hardenLedgerDirAcl(paths.ledgerDir);
 
   if (!fs.existsSync(paths.ledgerPath)) {
     return {
@@ -357,6 +566,7 @@ async function writeLedgerFileNow(payload = {}) {
   const paths = getLedgerPaths();
   try {
     await fs.promises.mkdir(paths.ledgerDir, { recursive: true });
+    hardenLedgerDirAcl(paths.ledgerDir);
 
     const data = {
       ...emptyLedger(),
@@ -369,37 +579,80 @@ async function writeLedgerFileNow(payload = {}) {
     data.transactions = Array.isArray(data.transactions) ? data.transactions : [];
     data.categories = Array.isArray(data.categories) ? data.categories : [];
 
+    // 读取现有账本一次：既补全「本进程未 read 过、磁盘账本被外部改过」场景下的缩水判断基数，
+    // 也确认现有文件完好——损坏的主文件不能再覆盖最后一份完好的 .bak，而是隔离保存。
+    let previousTxCount = lastPersistedTxCount;
+    let existingFileValid = false;
+    if (fs.existsSync(paths.ledgerPath)) {
+      try {
+        const existing = await readJsonFile(paths.ledgerPath);
+        existingFileValid = true;
+        if (previousTxCount === null && Array.isArray(existing && existing.transactions)) {
+          previousTxCount = existing.transactions.length;
+        }
+      } catch (readError) {
+        console.warn('[Ledger] Existing ledger unreadable before write; quarantining instead of backing up:', readError);
+      }
+    }
+
     // 缩水保护：一次写入若让交易数掉到原来的一半以下（且原来至少有 20 条），
     // 先把当前磁盘上的账本原样快照到 Backups\，再继续写。清空账本等合法操作不受阻，
     // 但任何「误清空 / 异常状态覆盖」都留有完整可恢复的现场。
     const nextCount = data.transactions.length;
     if (
-      typeof lastPersistedTxCount === 'number' &&
-      lastPersistedTxCount >= 20 &&
-      nextCount < lastPersistedTxCount / 2 &&
-      fs.existsSync(paths.ledgerPath)
+      typeof previousTxCount === 'number' &&
+      previousTxCount >= 20 &&
+      nextCount < previousTxCount / 2 &&
+      existingFileValid
     ) {
       try {
         await fs.promises.mkdir(paths.backupDir, { recursive: true });
         const snapshotPath = path.join(paths.backupDir, `coinflow-ledger.pre-shrink-${formatStamp()}.json`);
         await fs.promises.copyFile(paths.ledgerPath, snapshotPath);
-        console.warn(`[Ledger] Transaction count shrinking ${lastPersistedTxCount} -> ${nextCount}; snapshot saved to ${snapshotPath}`);
+        console.warn(`[Ledger] Transaction count shrinking ${previousTxCount} -> ${nextCount}; snapshot saved to ${snapshotPath}`);
       } catch (snapshotError) {
         console.warn('[Ledger] Failed to write pre-shrink snapshot:', snapshotError);
       }
     }
 
     const json = `${JSON.stringify(data, null, 2)}\n`;
-    await fs.promises.writeFile(paths.tempPath, json, 'utf8');
+    // 写 tmp 后立即 fsync 再回读校验：缩小掉电窗口内「rename 已返回成功、
+    // 页缓存却未落盘」的丢失面。
+    const tempHandle = await fs.promises.open(paths.tempPath, 'w');
+    try {
+      await tempHandle.writeFile(json, 'utf8');
+      await tempHandle.sync();
+    } finally {
+      await tempHandle.close();
+    }
     JSON.parse(await fs.promises.readFile(paths.tempPath, 'utf8'));
 
     if (fs.existsSync(paths.ledgerPath)) {
-      await fs.promises.copyFile(paths.ledgerPath, paths.backupPath);
+      if (existingFileValid) {
+        // .bak 也走「写临时文件 + rename」原子替换，避免崩溃窗口内留下半截 .bak。
+        const backupTempPath = `${paths.backupPath}.tmp`;
+        await fs.promises.copyFile(paths.ledgerPath, backupTempPath);
+        await fs.promises.rename(backupTempPath, paths.backupPath);
+      } else {
+        await quarantineCorruptFile(paths.ledgerPath, paths);
+      }
     }
 
     await fs.promises.rename(paths.tempPath, paths.ledgerPath);
+    // 目录项 fsync 尽力而为（部分平台/文件系统对目录 fsync 会报 EINVAL）。
+    try {
+      const dirHandle = await fs.promises.open(paths.ledgerDir, 'r');
+      try {
+        await dirHandle.sync();
+      } finally {
+        await dirHandle.close();
+      }
+    } catch (syncError) {
+      console.warn('[Ledger] Directory fsync skipped:', syncError && syncError.message);
+    }
     lastPersistedTxCount = nextCount;
     await rotateDailyBackup(paths);
+    await pruneAuxiliaryBackups(paths.backupDir);
     return {
       ok: true,
       ledgerPath: paths.ledgerPath,
@@ -439,7 +692,7 @@ function withTimeout(promise, timeoutMs, message) {
   });
 }
 
-// 把 electron-updater 抛出的原始错误（含堆栈、COS XML、request-id）归一成
+// 把 electron-updater 抛出的原始错误（含堆栈、GitHub 响应体、request-id）归一成
 // 一句简短、普通用户也看得懂的中文提示，避免把整段技术细节暴露到「关于」面板。
 function describeUpdateError(error) {
   const statusCode = error && error.statusCode;
@@ -471,6 +724,33 @@ function sendUpdateStatus(payload) {
   });
 }
 
+// 启动后立即检查一次，之后每 UPDATE_CHECK_INTERVAL_MS 复查一次；
+// 「关于 → 检查更新」的手动入口与它们共用同一把 in-flight 锁。
+const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+let updateCheckInFlight = null;
+let updateDownloadInProgress = false;
+let downloadedUpdateInfo = null;
+
+function requestUpdateCheck() {
+  if (updateCheckInFlight) {
+    return updateCheckInFlight;
+  }
+  const pending = autoUpdater.checkForUpdates().finally(() => {
+    if (updateCheckInFlight === pending) {
+      updateCheckInFlight = null;
+    }
+  });
+  updateCheckInFlight = pending;
+  return pending;
+}
+
+function checkForUpdatesQuietly() {
+  if (updateDownloadInProgress || downloadedUpdateInfo) return;
+  requestUpdateCheck().catch((error) => {
+    sendUpdateStatus({ state: 'error', message: describeUpdateError(error) });
+  });
+}
+
 let autoUpdaterWired = false;
 function wireAutoUpdater() {
   if (autoUpdaterWired) return;
@@ -481,17 +761,36 @@ function wireAutoUpdater() {
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => sendUpdateStatus({ state: 'checking' }));
-  autoUpdater.on('update-available', (info) => sendUpdateStatus({ state: 'available', version: info && info.version }));
+  autoUpdater.on('update-available', (info) => {
+    updateDownloadInProgress = true;
+    sendUpdateStatus({ state: 'available', version: info && info.version });
+  });
   autoUpdater.on('update-not-available', (info) => sendUpdateStatus({ state: 'latest', version: info && info.version }));
   autoUpdater.on('download-progress', (progress) => sendUpdateStatus({
     state: 'downloading',
     percent: Math.round((progress && progress.percent) || 0)
   }));
-  autoUpdater.on('update-downloaded', (info) => sendUpdateStatus({ state: 'downloaded', version: info && info.version }));
-  autoUpdater.on('error', (error) => sendUpdateStatus({
-    state: 'error',
-    message: describeUpdateError(error)
-  }));
+  autoUpdater.on('update-downloaded', (info) => {
+    updateDownloadInProgress = false;
+    downloadedUpdateInfo = info || true;
+    sendUpdateStatus({ state: 'downloaded', version: info && info.version });
+  });
+  autoUpdater.on('error', (error) => {
+    updateDownloadInProgress = false;
+    sendUpdateStatus({
+      state: 'error',
+      message: describeUpdateError(error)
+    });
+  });
+
+  // 打包版启动后主动检查一次并周期复查——「自动更新」不应依赖用户手动点击。
+  if (app.isPackaged) {
+    checkForUpdatesQuietly();
+    const timer = setInterval(checkForUpdatesQuietly, UPDATE_CHECK_INTERVAL_MS);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  }
 }
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
@@ -510,6 +809,10 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    // 纯本地单页应用不需要任何 Web 权限（通知、媒体、定位等），请求一律拒绝。
+    session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+      callback(false);
+    });
     await registerLocalProtocol();
     registerIpcHandlers();
     if (!IS_SMOKE_TEST) {

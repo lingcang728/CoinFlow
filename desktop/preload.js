@@ -31,7 +31,9 @@ contextBridge.exposeInMainWorld('coinflowUpdater', {
     return ipcRenderer.invoke('coinflow:quit-and-install');
   },
   onStatus(callback) {
-    if (typeof callback !== 'function') return;
-    ipcRenderer.on('coinflow:update-status', (_event, payload) => callback(payload));
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('coinflow:update-status', listener);
+    return () => ipcRenderer.removeListener('coinflow:update-status', listener);
   }
 });

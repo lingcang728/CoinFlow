@@ -17,6 +17,9 @@ $UnpackedPath = Join-Path $ReleaseDir 'win-unpacked\CoinFlow.exe'
 if (Test-Path -LiteralPath $InstalledPath) {
   $TargetExe = Get-Item -LiteralPath $InstalledPath
 } elseif (Test-Path -LiteralPath $UnpackedPath) {
+  # 未安装正式版时允许指向 win-unpacked 便于本地自测，但必须亮明——避免
+  # 桌面/开始菜单长期静默指向随时会被清理的打包中间产物。
+  Write-Host "COINFLOW_SHORTCUT_WARNING=installed app not found; falling back to win-unpacked dev build"
   $TargetExe = Get-Item -LiteralPath $UnpackedPath
 } else {
   throw "No CoinFlow executable found. Installed path: $InstalledPath; release path: $UnpackedPath"

@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 #   - CoinFlow-Setup-<version>.exe.blockmap   增量更新差分索引
 #   - latest.yml                              electron-updater 读取的更新清单
 #   - win-unpacked\                           打包中间产物（开发自测用）
-# 这三个文件 + 安装包就是需要上传到「国内对象存储」供自动更新下载的内容。
+# latest.yml + 安装包 + blockmap 即需要上传到 GitHub Release 供自动更新下载的三件套。
 
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $PackageJsonPath = Join-Path $ProjectRoot 'package.json'
@@ -28,6 +28,21 @@ $SetupPath = Join-Path $ReleaseDir $SetupName
 
 if (-not (Test-Path -LiteralPath $SetupPath)) {
   throw "Current installer not found: $SetupPath"
+}
+
+# latest.yml 若存在则必须是当前版本——残留的旧清单会让客户端误判/漏判新版本。
+$LatestYmlPath = Join-Path $ReleaseDir 'latest.yml'
+if (Test-Path -LiteralPath $LatestYmlPath) {
+  $LatestYmlVersion = $null
+  foreach ($line in Get-Content -LiteralPath $LatestYmlPath) {
+    if ($line -match '^version:\s*(\S+)\s*$') {
+      $LatestYmlVersion = $Matches[1]
+      break
+    }
+  }
+  if ($LatestYmlVersion -and $LatestYmlVersion -ne $Version) {
+    throw "latest.yml version $LatestYmlVersion does not match package.json version $Version"
+  }
 }
 
 # 需要保留的文件（仅当前版本 + 更新清单）
@@ -53,5 +68,29 @@ Get-ChildItem -LiteralPath $ReleaseDir -File |
     Remove-Item -LiteralPath $_.FullName -Force
     Write-Host "COINFLOW_RELEASE_REMOVED=$($_.FullName)"
   }
+
+# 发布核对：输出三件套的 SHA256。GitHub Release 资产与安装包同源托管，
+# latest.yml 的 sha512 不构成独立校验——发布 draft 前人工比对这里输出的
+# 哈希与 Release 资产一致，是 GH_TOKEN/账号失陷场景下最后一道人工闸。
+function Get-Sha256Hex([string]$Path) {
+  # Get-FileHash 在部分 Windows PowerShell 5.1 上缺失，回退到 .NET SHA256 流式计算
+  if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+  }
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $fs = [System.IO.File]::OpenRead($Path)
+  try {
+    return ([BitConverter]::ToString($sha.ComputeHash($fs))).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $fs.Dispose(); $sha.Dispose()
+  }
+}
+
+foreach ($Asset in @($SetupPath, "$SetupPath.blockmap", $LatestYmlPath)) {
+  if (Test-Path -LiteralPath $Asset) {
+    $AssetHash = Get-Sha256Hex $Asset
+    Write-Host "COINFLOW_RELEASE_SHA256=$(Split-Path -Leaf $Asset) $AssetHash"
+  }
+}
 
 Write-Host "COINFLOW_RELEASE_CURRENT=$SetupPath"

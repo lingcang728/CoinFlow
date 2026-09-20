@@ -1,5 +1,5 @@
 // CoinFlow Electron smoke test（从 main.js 抽离）。
-// 仅在 COINFLOW_SMOKE_TEST=1 时由 main.js 调用：npm run smoke:desktop
+// 仅在 COINFLOW_SMOKE_TEST=1 或 --coinflow-smoke 时由 main.js 调用：npm run smoke:desktop
 const { app } = require('electron');
 const fs = require('fs');
 const os = require('os');
@@ -7,7 +7,12 @@ const path = require('path');
 
 const APP_SCHEME = 'coinflow';
 
-const IS_SMOKE_TEST = process.env.COINFLOW_SMOKE_TEST === '1';
+// 打包版一律忽略冒烟入口：防止安装包里残留 COINFLOW_SMOKE_TEST 环境变量时跑测试后退出。
+// 除环境变量外也支持 `electron . --coinflow-smoke`（npm 脚本默认 shell 无关的写法）。
+const IS_SMOKE_TEST = !app.isPackaged && (
+  process.env.COINFLOW_SMOKE_TEST === '1' ||
+  process.argv.includes('--coinflow-smoke')
+);
 
 const smokePipeClosed = {
   stdout: false,
@@ -408,8 +413,7 @@ async function runSmokeTest(mainWindow) {
             housing: 240,
             social: 120,
             study: 100
-          },
-          lastResetMonth: '2026-05'
+          }
         };
         const seedRecords = [
           { amount: 15, category: 'drinks', note: '一点点奶茶', date: '2026-05-30' },
