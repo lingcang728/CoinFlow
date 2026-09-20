@@ -14,71 +14,37 @@ const EXCEL_MAPPING = {
   ]
 };
 
-// 预定义样式 (在支持样式的 XLSX 版本下生效)
-const excelStyles = {
-  title: {
-    font: { name: 'Microsoft YaHei', sz: 14, bold: true, color: { rgb: 'FFFFFF' } },
-    fill: { fgColor: { rgb: 'FF8C00' } },
-    alignment: { horizontal: 'center', vertical: 'center' }
-  },
-  cardLabel: {
-    font: { name: 'Microsoft YaHei', sz: 10, bold: true, color: { rgb: '555555' } },
-    fill: { fgColor: { rgb: 'F0F0F4' } },
-    alignment: { horizontal: 'left', vertical: 'center' },
-    border: {
-      top: { style: 'thin', color: { rgb: 'DDDDDD' } },
-      bottom: { style: 'thin', color: { rgb: 'DDDDDD' } },
-      left: { style: 'thin', color: { rgb: 'DDDDDD' } },
-      right: { style: 'thin', color: { rgb: 'DDDDDD' } }
-    }
-  },
-  cardValue: {
-    font: { name: 'Microsoft YaHei', sz: 10, bold: true, color: { rgb: '111111' } },
-    fill: { fgColor: { rgb: 'FAFAFD' } },
-    alignment: { horizontal: 'right', vertical: 'center' },
-    border: {
-      top: { style: 'thin', color: { rgb: 'DDDDDD' } },
-      bottom: { style: 'thin', color: { rgb: 'DDDDDD' } },
-      left: { style: 'thin', color: { rgb: 'DDDDDD' } },
-      right: { style: 'thin', color: { rgb: 'DDDDDD' } }
-    }
-  },
-  sectionHeader: {
-    font: { name: 'Microsoft YaHei', sz: 11, bold: true, color: { rgb: 'FF8C00' } },
-    alignment: { horizontal: 'left', vertical: 'center' }
-  },
-  tableHeader: {
-    font: { name: 'Microsoft YaHei', sz: 10, bold: true, color: { rgb: 'FFFFFF' } },
-    fill: { fgColor: { rgb: '2D2D3D' } },
-    alignment: { horizontal: 'center', vertical: 'center' }
-  },
-  dataRow: {
-    font: { name: 'Microsoft YaHei', sz: 10 },
-    alignment: { vertical: 'center' }
-  },
-  dataNumber: {
-    font: { name: 'Microsoft YaHei', sz: 10 },
-    alignment: { horizontal: 'right', vertical: 'center' }
-  },
-  totalRow: {
-    font: { name: 'Microsoft YaHei', sz: 10, bold: true },
-    fill: { fgColor: { rgb: 'EAEAEA' } },
-    alignment: { vertical: 'center' }
-  },
-  totalNumber: {
-    font: { name: 'Microsoft YaHei', sz: 10, bold: true },
-    fill: { fgColor: { rgb: 'EAEAEA' } },
-    alignment: { horizontal: 'right', vertical: 'center' }
-  }
-};
+// SheetJS 社区版写出 xlsx 时会忽略 cell.s（字体/填充/边框为 Pro 特性），
+// 这里不保留无效的样式定义；cell.z 数字格式在 CE 中有效，导出时仍使用。
+
+const MIN_IMPORT_YEAR = 2000; // 低于该年份的解析结果视为非法日期（如把日号数字误当 Excel 序列号得到的 1900 年）
+const MAX_IMPORT_YEAR = 2100;
+const MAX_NOTE_LENGTH = 40; // 与录入表单 maxlength 一致 (index.html)
+const SKIP_STATUS_KEYWORDS = ['交易关闭', '退款成功', '退款中', '已全额退款', '已退款', '对方已退还'];
+// 导入文件大小上限：readAsArrayBuffer + XLSX.read 会把整个文件载入内存，超大文件会 OOM/卡死窗口。
+const MAX_IMPORT_FILE_BYTES = 30 * 1024 * 1024;
+
+// SheetJS 历史版本存在经 __proto__ 写入污染 Object.prototype 的 CVE（GHSA-5pgg-2g8v-p4x9）。
+// vendor 已升级修复版，这里再做一层兜底：解析不受信文件后，内建原型不应出现可枚举键；
+// 发现即删除，防止恶意文件静默篡改渲染进程内所有对象的行为。
+function purgePrototypePollution() {
+  [Object.prototype, Array.prototype, Function.prototype].forEach(proto => {
+    Object.keys(proto).forEach(key => {
+      try {
+        delete proto[key];
+        console.warn(`[Excel] Removed polluted prototype key: ${key}`);
+      } catch (_error) {}
+    });
+  });
+}
 
 const GENERIC_IMPORT_HEADERS = {
   date: ['日期', '消费日期', '交易时间', '记账日期', '时间'],
   category: ['分类', '类别', '消费分类', '消费类别', '分类明细', '交易分类', '账单分类'],
   amount: ['金额', '金额(元)', '消费金额', '消费金额(元)', '支出金额', '实付金额'],
-  note: ['备注', '说明', '商品说明', '交易对方', '商户', '账单明细', '明细', '用途'],
+  note: ['备注', '说明', '商品说明', '商品', '交易对方', '商户', '账单明细', '明细', '用途'],
   type: ['收/支', '收支', '类型', '交易类型'],
-  status: ['交易状态', '状态']
+  status: ['交易状态', '当前状态', '状态']
 };
 
 function normalizeHeader(value) {
@@ -128,49 +94,99 @@ function parseAmountValue(value) {
   return Math.abs(parseFloat(match[0]));
 }
 
+function formatDateParts(year, month, day) {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function isPlausibleDateParts(year, month, day) {
+  if (year < MIN_IMPORT_YEAR || year > MAX_IMPORT_YEAR || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() + 1 === month && date.getDate() === day;
+}
+
 function parseDateValue(value, XLSX) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+    if (!isPlausibleDateParts(value.getFullYear(), value.getMonth() + 1, value.getDate())) return '';
+    return formatDateParts(value.getFullYear(), value.getMonth() + 1, value.getDate());
   }
 
-  if (typeof value === 'number' && XLSX && XLSX.SSF && typeof XLSX.SSF.parse_date_code === 'function') {
-    const parsed = XLSX.SSF.parse_date_code(value);
-    if (parsed && parsed.y && parsed.m && parsed.d) {
-      return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // 数字一律按 Excel 序列号纪元 (1899-12-30) 解释；日号(1~31)会落在 1900 年被年份下限挡掉
+    let parsed = null;
+    if (XLSX && XLSX.SSF && typeof XLSX.SSF.parse_date_code === 'function') {
+      parsed = XLSX.SSF.parse_date_code(value);
+    } else if (value >= 1) {
+      const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000);
+      parsed = { y: date.getUTCFullYear(), m: date.getUTCMonth() + 1, d: date.getUTCDate() };
     }
+    if (parsed && isPlausibleDateParts(parsed.y, parsed.m, parsed.d)) {
+      return formatDateParts(parsed.y, parsed.m, parsed.d);
+    }
+    return '';
   }
 
   const text = String(value || '').trim();
   const normalized = text
-    .replace(/[年月]/g, '-')
-    .replace(/[日号]/g, '')
-    .replace(/\//g, '-')
-    .split(/\s+/)[0];
-  const match = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (!match) return '';
+    .split(/\s+/)[0]
+    .replace(/[年月./]/g, '-')
+    .replace(/[日号]/g, '');
 
-  const year = parseInt(match[1], 10);
-  const month = parseInt(match[2], 10);
-  const day = parseInt(match[3], 10);
-  const date = new Date(year, month - 1, day);
-  if (date.getFullYear() !== year || date.getMonth() + 1 !== month || date.getDate() !== day) return '';
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  let year;
+  let month;
+  let day;
+  const yearFirst = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (yearFirst) {
+    year = parseInt(yearFirst[1], 10);
+    month = parseInt(yearFirst[2], 10);
+    day = parseInt(yearFirst[3], 10);
+  } else {
+    // 年份在后的写法只在能明确区分月/日时接受，避免 05/06/2026 这类歧义被误读
+    const yearLast = normalized.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+    if (!yearLast) return '';
+    const first = parseInt(yearLast[1], 10);
+    const second = parseInt(yearLast[2], 10);
+    if (first > 12 && second <= 12) {
+      day = first;
+      month = second;
+    } else if (second > 12 && first <= 12) {
+      month = first;
+      day = second;
+    } else {
+      return '';
+    }
+    year = parseInt(yearLast[3], 10);
+  }
+
+  if (!isPlausibleDateParts(year, month, day)) return '';
+  return formatDateParts(year, month, day);
 }
 
+// 收支列存在时采用白名单：只放行明确的「支出」流水；
+// 「收入」「不计收支」「中性交易」以及空值都不是消费记录，一律跳过。
 function shouldSkipByTypeOrStatus(row, indices) {
-  const type = indices.type !== -1 ? String(row[indices.type] || '') : '';
-  const status = indices.status !== -1 ? String(row[indices.status] || '') : '';
-  if (type && type.includes('收入') && !type.includes('支出')) return true;
-  if (status && (status.includes('交易关闭') || status.includes('退款成功') || status.includes('退款中'))) return true;
+  const hasTypeColumn = indices.type !== -1;
+  const type = hasTypeColumn ? String(row[indices.type] || '').trim() : '';
+  const status = indices.status !== -1 ? String(row[indices.status] || '').trim() : '';
+  if (hasTypeColumn && !type.includes('支出')) return true;
+  if (status && SKIP_STATUS_KEYWORDS.some(keyword => status.includes(keyword))) return true;
   return false;
 }
 
-async function saveImportedTransactions(rawTransactions) {
+async function saveImportedTransactions(rawTransactions, invalidRowCount = 0) {
   const categoryNames = rawTransactions.map(tx => tx.categoryName);
-  const { keysByName, createdCategories, restoredCategories } = await window.CoinFlowCategories.ensureCategoryMap(categoryNames);
+  // 先做纯内存的分类规划，分类变更与交易追加合并为一次账本写入：
+  // 写盘失败时两边都不会落库，不会留下无人引用的孤儿分类。
+  await window.CoinFlowCategories.init();
+  const plan = window.CoinFlowCategories.planCategoryMap(categoryNames);
+  // 分类名解析失败时兜底到第一个可见分类，而不是硬编码 'shopping'
+  // （内置分类可能已被删除，落到已删分类上的记录只在「全部」筛选下可见）。
+  const fallbackEntry = window.CoinFlowCategories.getCategoryEntries()[0];
+  const fallbackKey = fallbackEntry ? fallbackEntry[0] : '';
   const transactions = rawTransactions.map(tx => {
     const normalizedName = window.CoinFlowCategories.normalizeName(tx.categoryName);
-    const categoryKey = keysByName[normalizedName] || 'shopping';
+    const categoryKey = plan.keysByName[normalizedName] || fallbackKey;
     return {
       amount: tx.amount,
       category: categoryKey,
@@ -178,9 +194,18 @@ async function saveImportedTransactions(rawTransactions) {
       date: tx.date
     };
   });
-  const saved = await window.CoinFlowDB.addTransactions(transactions);
+  const saved = await window.CoinFlowDB.applyImportBatch({
+    categories: plan.restoredCategories.concat(plan.createdCategories),
+    transactions
+  });
+  window.CoinFlowCategories.applyCategoryPlan(plan);
 
-  return { successCount: saved.length, createdCategories, restoredCategories };
+  return {
+    successCount: saved.length,
+    skippedCount: invalidRowCount + (saved.skippedCount || 0),
+    createdCategories: plan.createdCategories,
+    restoredCategories: plan.restoredCategories
+  };
 }
 
 function extractGenericTransactionsFromRows(rows, XLSX) {
@@ -188,19 +213,28 @@ function extractGenericTransactionsFromRows(rows, XLSX) {
   if (!header) return null;
 
   const transactions = [];
+  let invalidCount = 0;
   for (let i = header.index + 1; i < rows.length; i += 1) {
     const row = rows[i] || [];
+    // 日期与金额列都空的行是分隔/说明行，不算「无效数据行」。
+    const looksLikeDataRow = String(row[header.indices.date] || '').trim() !== '' ||
+      String(row[header.indices.amount] || '').trim() !== '';
+    if (!looksLikeDataRow) continue;
     if (shouldSkipByTypeOrStatus(row, header.indices)) continue;
 
     const categoryName = window.CoinFlowCategories.normalizeName(row[header.indices.category]);
     const amount = parseAmountValue(row[header.indices.amount]);
     const date = parseDateValue(row[header.indices.date], XLSX);
-    if (!categoryName || !date || !Number.isFinite(amount) || amount <= 0) continue;
+    if (!categoryName || !date || !Number.isFinite(amount) || amount <= 0) {
+      invalidCount += 1;
+      continue;
+    }
 
-    const note = header.indices.note !== -1 ? String(row[header.indices.note] || '').trim() : '';
+    const note = header.indices.note !== -1 ? String(row[header.indices.note] || '').trim().slice(0, MAX_NOTE_LENGTH) : '';
     transactions.push({ amount, categoryName, note, date });
   }
 
+  transactions.invalidCount = invalidCount;
   return transactions;
 }
 
@@ -214,9 +248,14 @@ function getReportCategoryEntries(stats) {
       seen.add(key);
     }
   });
+  // 预算表里的陈旧 key（分类被 DB 层硬删/手工改过文件）只保留还能解析到真实分类的，
+  // 否则报表会渲染出以 key 为名的幽灵行。
+  const knownKeys = new Set(
+    window.CoinFlowCategories.getCategoryEntries({ includeDeleted: true }).map(([key]) => key)
+  );
   Object.keys(stats.categoryBudgets || {}).forEach(key => {
     const category = window.CoinFlowCategories.getCategory(key);
-    if (!seen.has(key) && !category.deleted) {
+    if (!seen.has(key) && knownKeys.has(key) && !category.deleted) {
       entries.push([key, category]);
       seen.add(key);
     }
@@ -228,130 +267,149 @@ function getReportCategoryEntries(stats) {
   });
 }
 
+// 凌苍月度 sheet 命名可能是「1月」「1」「2026年1月」「总结1月」：
+// 先抓「数字+月」模式，再退化为纯数字表名；抓不到就不是月份表。
+function parseLegacySheetMonth(sheetName) {
+  const text = String(sheetName || '').trim();
+  const monthMatch = text.match(/(\d{1,2})\s*月/);
+  if (monthMatch) {
+    const month = parseInt(monthMatch[1], 10);
+    return month >= 1 && month <= 12 ? month : null;
+  }
+  const numeric = parseInt(text, 10);
+  if (!Number.isNaN(numeric) && numeric >= 1 && numeric <= 12) return numeric;
+  return null;
+}
+
+// 凌苍专用格式：I 列是日号(1~31)，J~T 列为各分类的 备注/金额 对。
+function extractLegacySheetTransactions(sheet, XLSX, year, month) {
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+  const transactions = [];
+
+  for (let r = 11; r <= range.e.r; r++) {
+    const dateCellRef = XLSX.utils.encode_cell({ r, c: EXCEL_MAPPING.dateCol });
+    const dateCell = sheet[dateCellRef];
+    if (!dateCell || dateCell.v === undefined || dateCell.v === null) {
+      continue;
+    }
+
+    const day = parseInt(dateCell.v, 10);
+    // 真实日期回验：2026-02-31 这类不存在的日子直接拒掉，
+    // 否则入库后任何月度区间都查不到它，成为账本里的幽灵记录。
+    if (!isPlausibleDateParts(year, month, day)) {
+      continue;
+    }
+    const dateStr = formatDateParts(year, month, day);
+
+    EXCEL_MAPPING.categories.forEach(cat => {
+      const amtCell = sheet[XLSX.utils.encode_cell({ r, c: cat.amountCol })];
+      if (!amtCell || amtCell.v === undefined || amtCell.v === null) return;
+
+      const amount = parseAmountValue(amtCell.v);
+      if (!Number.isFinite(amount) || amount <= 0) return;
+
+      let note = '';
+      if (cat.noteCol !== -1) {
+        const noteCell = sheet[XLSX.utils.encode_cell({ r, c: cat.noteCol })];
+        if (noteCell && noteCell.v !== undefined && noteCell.v !== null) {
+          note = String(noteCell.v).trim();
+        }
+      }
+
+      transactions.push({
+        amount,
+        category: cat.key,
+        note: (note || cat.name).slice(0, MAX_NOTE_LENGTH),
+        date: dateStr
+      });
+    });
+  }
+
+  return transactions;
+}
+
 /**
  * 导入 Excel 账单主函数
  */
-function importFromExcel(file, defaultYear = 2026) {
+function importFromExcel(file, defaultYear) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    
-    let year = defaultYear;
-    const yearMatch = file.name.match(/\d{4}/);
-    if (yearMatch) {
-      year = parseInt(yearMatch[0]);
+    if (file && file.size > MAX_IMPORT_FILE_BYTES) {
+      reject(new Error('文件过大（超过 30MB），请拆分后再导入'));
+      return;
     }
+    const reader = new FileReader();
+
+    // 只认 19xx/20xx 的合理年份（避免 abc1234.xlsx 被当成 1234 年）；
+    // 文件名没有年份时回退到真实当前年，而不是页面正在浏览的年份。
+    const yearMatch = file.name.match(/(?:19|20)\d{2}/);
+    const year = yearMatch
+      ? parseInt(yearMatch[0], 10)
+      : (Number.isInteger(defaultYear) ? defaultYear : new Date().getFullYear());
 
     reader.onload = async (e) => {
       try {
         const XLSX = await window.CoinFlowRuntime.ensureXlsx();
         const data = new Uint8Array(e.target.result);
         const workbook = XLSX.read(data, { type: 'array' });
-        
-        let totalImported = 0;
-        let sheetsProcessed = 0;
-        const allTransactions = [];
+
+        const legacyTransactions = [];
         const genericTransactions = [];
+        let legacySheetsProcessed = 0;
         let genericSheetsProcessed = 0;
-        let genericMatched = false;
+        let genericInvalidCount = 0;
 
         for (const sheetName of workbook.SheetNames) {
           const sheet = workbook.Sheets[sheetName];
-          if (!sheet) continue;
+          if (!sheet || !sheet['!ref']) continue;
+
+          // 月份命名的 sheet 优先走凌苍专用解析；识别不到数据时再退回通用表头识别。
+          // 两条路径并存而非互斥：任一 sheet 命中通用别名不再导致月份表被整体跳过。
+          const month = parseLegacySheetMonth(sheetName);
+          if (month !== null) {
+            const extracted = extractLegacySheetTransactions(sheet, XLSX, year, month);
+            if (extracted.length > 0) {
+              legacySheetsProcessed += 1;
+              legacyTransactions.push(...extracted);
+              continue;
+            }
+          }
+
           const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: true });
           const extracted = extractGenericTransactionsFromRows(rows, XLSX);
           if (extracted !== null) {
-            genericMatched = true;
             genericSheetsProcessed += 1;
+            genericInvalidCount += extracted.invalidCount || 0;
             genericTransactions.push(...extracted);
           }
         }
 
-        if (genericMatched) {
-          const saved = await saveImportedTransactions(genericTransactions);
-          resolve({
-            successCount: saved.successCount,
-            sheetsCount: genericSheetsProcessed,
-            importType: 'generic',
-            createdCategoryCount: saved.createdCategories.length,
-            createdCategories: saved.createdCategories,
-            restoredCategoryCount: saved.restoredCategories.length,
-            restoredCategories: saved.restoredCategories
-          });
-          return;
-        }
+        purgePrototypePollution();
 
-        for (const sheetName of workbook.SheetNames) {
-          if (!sheetName.includes('月') && isNaN(parseInt(sheetName))) {
-            continue;
-          }
-
-          const month = parseInt(sheetName);
-          if (isNaN(month) || month < 1 || month > 12) continue;
-
-          const sheet = workbook.Sheets[sheetName];
-          if (!sheet) continue;
-
-          sheetsProcessed++;
-          
-          const range = XLSX.utils.decode_range(sheet['!ref']);
-          const maxRow = range.e.r; 
-
-          for (let r = 11; r <= maxRow; r++) {
-            const dateCellRef = XLSX.utils.encode_cell({ r, c: EXCEL_MAPPING.dateCol });
-            const dateCell = sheet[dateCellRef];
-            if (!dateCell || dateCell.v === undefined || dateCell.v === null) {
-              continue; 
-            }
-
-            const day = parseInt(dateCell.v);
-            if (isNaN(day) || day < 1 || day > 31) {
-              continue;
-            }
-
-            const formattedMonth = String(month).padStart(2, '0');
-            const formattedDay = String(day).padStart(2, '0');
-            const dateStr = `${year}-${formattedMonth}-${formattedDay}`;
-
-            EXCEL_MAPPING.categories.forEach(cat => {
-              const amtCellRef = XLSX.utils.encode_cell({ r, c: cat.amountCol });
-              const amtCell = sheet[amtCellRef];
-              if (amtCell && amtCell.v !== undefined && amtCell.v !== null) {
-                const amount = parseFloat(amtCell.v);
-                if (!isNaN(amount) && amount > 0) {
-                  let note = '';
-                  if (cat.noteCol !== -1) {
-                    const noteCellRef = XLSX.utils.encode_cell({ r, c: cat.noteCol });
-                    const noteCell = sheet[noteCellRef];
-                    if (noteCell && noteCell.v !== undefined && noteCell.v !== null) {
-                      note = String(noteCell.v).trim();
-                    }
-                  }
-
-                  allTransactions.push({
-                    amount: amount,
-                    category: cat.key,
-                    note: note || cat.name, 
-                    date: dateStr
-                  });
-                }
-              }
-            });
-          }
-        }
-
-        if (allTransactions.length > 0) {
-          const saved = await window.CoinFlowDB.addTransactions(allTransactions);
-          totalImported = saved.length;
-        }
+        // 先写凌苍格式（内置分类 key），再写通用格式（分类名→key 映射）；
+        // addTransactions 内部按内容指纹去重，重复导入/路径重叠都不会翻倍。
+        const legacySaved = legacyTransactions.length > 0
+          ? await window.CoinFlowDB.addTransactions(legacyTransactions)
+          : [];
+        const genericSaved = genericTransactions.length > 0
+          ? await saveImportedTransactions(genericTransactions, genericInvalidCount)
+          : {
+            successCount: 0,
+            skippedCount: genericInvalidCount,
+            createdCategories: [],
+            restoredCategories: []
+          };
 
         resolve({
-          successCount: totalImported,
-          sheetsCount: sheetsProcessed,
-          importType: 'legacy-excel',
-          createdCategoryCount: 0,
-          createdCategories: [],
-          restoredCategoryCount: 0,
-          restoredCategories: []
+          successCount: legacySaved.length + genericSaved.successCount,
+          skippedCount: (legacySaved.skippedCount || 0) + genericSaved.skippedCount,
+          sheetsCount: legacySheetsProcessed + genericSheetsProcessed,
+          importType: legacyTransactions.length > 0
+            ? (genericTransactions.length > 0 ? 'mixed' : 'legacy-excel')
+            : 'generic',
+          createdCategoryCount: genericSaved.createdCategories.length,
+          createdCategories: genericSaved.createdCategories,
+          restoredCategoryCount: genericSaved.restoredCategories.length,
+          restoredCategories: genericSaved.restoredCategories
         });
       } catch (err) {
         reject(err);
@@ -366,35 +424,63 @@ function importFromExcel(file, defaultYear = 2026) {
 /**
  * 智能解析 CSV 辅助函数
  */
+// 逐字符状态机解析：引号内的逗号与换行都算作字段内容，"" 是字面量双引号。
 function parseCSV(text) {
-  const lines = text.split(/\r?\n/);
   const rows = [];
-  lines.forEach(line => {
-    if (!line.trim()) return;
-    const row = [];
-    let inQuotes = false;
-    let currentCell = '';
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-      if (char === '"') {
-        inQuotes = !inQuotes;
-      } else if (char === ',' && !inQuotes) {
-        row.push(currentCell.trim());
-        currentCell = '';
-      } else {
-        currentCell += char;
-      }
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+
+  const pushRow = () => {
+    row.push(cell);
+    cell = '';
+    // 完全空白的行不保留
+    if (row.length === 1 && row[0].trim() === '') {
+      row = [];
+      return;
     }
-    row.push(currentCell.trim());
-    
-    const cleanedRow = row.map(cell => cell.replace(/^["\s\t\uFEFF]+|["\s\t]+$/g, ''));
-    rows.push(cleanedRow);
-  });
+    rows.push(row.map(value => value.replace(/^["\s\t\uFEFF]+|["\s\t]+$/g, '')));
+    row = [];
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inQuotes) {
+      if (char === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += char;
+      }
+    } else if (char === '"') {
+      inQuotes = true;
+    } else if (char === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && text[i + 1] === '\n') i += 1;
+      pushRow();
+    } else {
+      cell += char;
+    }
+  }
+  pushRow();
   return rows;
 }
 
 function decodeCSVBuffer(buffer) {
   const bytes = new Uint8Array(buffer);
+  // UTF-16 BOM 优先：这类文件按 UTF-8 解码会全是 U+FFFD，走到 GBK 兜底也只会得到乱码
+  if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) {
+    return new TextDecoder('utf-16le').decode(bytes);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
+    return new TextDecoder('utf-16be').decode(bytes);
+  }
   const hasUtf8Bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
   const utf8Text = new TextDecoder('utf-8').decode(bytes);
   const looksUtf8 = hasUtf8Bom || (
@@ -415,47 +501,67 @@ function decodeCSVBuffer(buffer) {
  */
 function importFromCSV(file) {
   return new Promise((resolve, reject) => {
+    if (file && file.size > MAX_IMPORT_FILE_BYTES) {
+      reject(new Error('文件过大（超过 30MB），请拆分后再导入'));
+      return;
+    }
     const reader = new FileReader();
     reader.onload = async (e) => {
       try {
         const text = decodeCSVBuffer(e.target.result);
         const rows = parseCSV(text);
-        const genericTransactions = extractGenericTransactionsFromRows(rows, null);
-        if (genericTransactions !== null) {
-          const saved = await saveImportedTransactions(genericTransactions);
-          resolve({
-            successCount: saved.successCount,
-            sheetsCount: 1,
-            importType: 'generic',
-            createdCategoryCount: saved.createdCategories.length,
-            createdCategories: saved.createdCategories,
-            restoredCategoryCount: saved.restoredCategories.length,
-            restoredCategories: saved.restoredCategories
-          });
-          return;
-        }
-        
+
+        // 支付宝账单的特征表头是「交易时间」+「收/支」，必须先于 generic 通道识别：
+        // generic 的表头别名同样命中支付宝表头，但它只排除「收入」行——
+        // 「不计收支」的账户互转会被当成支出入账，商户关键词分类映射也会失效。
         let headerIndex = -1;
         for (let i = 0; i < rows.length; i++) {
-          if (rows[i].includes('交易时间') && (rows[i].includes('金额') || rows[i].includes('金额(元)'))) {
+          if (rows[i].includes('交易时间') && rows[i].includes('收/支')) {
             headerIndex = i;
             break;
           }
         }
-        
+
         if (headerIndex === -1) {
-          reject(new Error('未找到支付宝 CSV 账单的有效表头'));
-          return;
+          const genericTransactions = extractGenericTransactionsFromRows(rows, null);
+          if (genericTransactions !== null) {
+            const saved = await saveImportedTransactions(genericTransactions, genericTransactions.invalidCount || 0);
+            resolve({
+              successCount: saved.successCount,
+              skippedCount: saved.skippedCount,
+              sheetsCount: 1,
+              importType: 'generic',
+              createdCategoryCount: saved.createdCategories.length,
+              createdCategories: saved.createdCategories,
+              restoredCategoryCount: saved.restoredCategories.length,
+              restoredCategories: saved.restoredCategories
+            });
+            return;
+          }
+
+          // 兼容缺少「收/支」列的旧式支付宝导出：退回宽松的表头探测。
+          for (let i = 0; i < rows.length; i++) {
+            if (rows[i].includes('交易时间') && (rows[i].includes('金额') || rows[i].includes('金额(元)'))) {
+              headerIndex = i;
+              break;
+            }
+          }
+
+          if (headerIndex === -1) {
+            reject(new Error('未找到支付宝 CSV 账单的有效表头'));
+            return;
+          }
         }
         
         const headers = rows[headerIndex];
+        // 微信与支付宝的字段名不同（如 微信「当前状态」/「商品」 vs 支付宝「交易状态」/「商品说明」），统一走别名匹配
         const colIndices = {
-          date: headers.indexOf('交易时间'),
-          merchant: headers.indexOf('交易对方'),
-          note: headers.indexOf('商品说明'),
-          type: headers.indexOf('收/支'),
-          amount: headers.indexOf('金额') !== -1 ? headers.indexOf('金额') : headers.indexOf('金额(元)'),
-          status: headers.indexOf('交易状态')
+          date: findColumn(headers, ['交易时间', '付款时间', '交易日期', '日期']),
+          merchant: findColumn(headers, ['交易对方']),
+          note: findColumn(headers, ['商品说明', '商品', '备注']),
+          type: findColumn(headers, ['收/支', '收支']),
+          amount: findColumn(headers, ['金额(元)', '金额', '交易金额']),
+          status: findColumn(headers, ['交易状态', '当前状态', '状态'])
         };
         
         if (colIndices.date === -1 || colIndices.amount === -1) {
@@ -479,20 +585,16 @@ function importFromCSV(file) {
           const row = rows[i];
           if (row.length < headers.length) continue;
           
-          const type = colIndices.type !== -1 ? row[colIndices.type] : '';
-          const status = colIndices.status !== -1 ? row[colIndices.status] : '';
-          
-          if (type && type !== '支出') continue;
-          if (status && (status.includes('交易关闭') || status.includes('退款成功') || status.includes('退款中'))) continue;
-          
-          const rawAmount = row[colIndices.amount];
-          const amount = parseFloat(rawAmount);
-          if (isNaN(amount) || amount <= 0) continue;
+          // 与通用路径同一套白名单：收支列存在时仅放行「支出」，
+          // 收入/不计收支/中性交易/空值与各类退款状态一律跳过。
+          if (shouldSkipByTypeOrStatus(row, { type: colIndices.type, status: colIndices.status })) continue;
+
+          const amount = parseAmountValue(row[colIndices.amount]);
+          if (!Number.isFinite(amount) || amount <= 0) continue;
           
           const rawDate = row[colIndices.date];
-          if (!rawDate) continue;
-          const date = rawDate.split(' ')[0]; // 提取 YYYY-MM-DD
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+          const date = parseDateValue(rawDate, null);
+          if (!date) continue;
           
           const merchant = colIndices.merchant !== -1 ? row[colIndices.merchant] : '';
           const note = colIndices.note !== -1 ? row[colIndices.note] : '';
@@ -515,7 +617,7 @@ function importFromCSV(file) {
           allTransactions.push({
             amount: amount,
             category: matchedCategory,
-            note: note || merchant || window.CoinFlowCategories.getCategory(matchedCategory).name,
+            note: (note || merchant || window.CoinFlowCategories.getCategory(matchedCategory).name).slice(0, MAX_NOTE_LENGTH),
             date: date
           });
         }
@@ -525,9 +627,10 @@ function importFromCSV(file) {
           const saved = await window.CoinFlowDB.addTransactions(allTransactions);
           successCount = saved.length;
         }
-        
+
         resolve({
           successCount,
+          skippedCount: allTransactions.length - successCount,
           sheetsCount: 1,
           importType: 'alipay-csv',
           createdCategoryCount: 0,
@@ -675,89 +778,31 @@ async function exportToExcel(year, month) {
     ]);
 
     const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
-    
+
     // 合并标题行
     wsSummary['!merges'] = [
       { s: { r: 0, c: 0 }, e: { r: 0, c: 5 } } // A1:F1
     ];
 
-    // 格式化单元格 & 样式
-    // A1 Title
-    if (wsSummary['A1']) wsSummary['A1'].s = excelStyles.title;
-
-    // A3 section
-    if (wsSummary['A3']) wsSummary['A3'].s = excelStyles.sectionHeader;
-    
-    // 卡片网格格式化 (A4:F5)
+    // 卡片网格数字格式 (A4:F5)
     for (let c = 0; c < 6; c++) {
-      const labelCell = wsSummary[XLSX.utils.encode_cell({ r: 3, c })];
       const valueCell = wsSummary[XLSX.utils.encode_cell({ r: 4, c })];
-      if (labelCell) labelCell.s = excelStyles.cardLabel;
-      if (valueCell) {
-        valueCell.s = excelStyles.cardValue;
-        if (c < 5) {
-          valueCell.t = 'n';
-          valueCell.z = '"¥"#,##0.00';
-        } else {
-          valueCell.t = 'n';
-          valueCell.z = '0.0%';
-        }
+      if (valueCell && typeof valueCell.v === 'number') {
+        valueCell.t = 'n';
+        valueCell.z = c < 5 ? '"¥"#,##0.00' : '0.0%';
       }
-    }
-
-    // A7 section
-    if (wsSummary['A7']) wsSummary['A7'].s = excelStyles.sectionHeader;
-
-    // 表头 A8:F8 (0-indexed 是 r:7)
-    for (let c = 0; c < 6; c++) {
-      const headerCell = wsSummary[XLSX.utils.encode_cell({ r: 7, c })];
-      if (headerCell) headerCell.s = excelStyles.tableHeader;
     }
 
     const summaryDataStartRow = 8;
     const summaryTotalRow = summaryDataStartRow + reportCategoryEntries.length;
 
-    // 数据行和合计行会随动态分类数量变化
-    for (let r = summaryDataStartRow; r < summaryTotalRow; r++) {
-      for (let c = 0; c < 6; c++) {
+    // 数据行与合计行的数字列格式 (C:F)
+    for (let r = summaryDataStartRow; r <= summaryTotalRow; r++) {
+      for (let c = 2; c <= 5; c++) {
         const cell = wsSummary[XLSX.utils.encode_cell({ r, c })];
-        if (!cell) continue;
-        if (c === 0 || c === 1) {
-          cell.s = excelStyles.dataRow;
-        } else if (c >= 2 && c <= 4) {
-          cell.s = excelStyles.dataNumber;
-          cell.t = 'n';
-          cell.z = '"¥"#,##0.00';
-          // 条件格式：结余为负数则显红，正数显绿
-          if (c === 4) {
-            if (cell.v < 0) {
-              cell.s = { ...excelStyles.dataNumber, font: { ...excelStyles.dataNumber.font, color: { rgb: 'FF3B30' } } };
-            } else if (cell.v > 0) {
-              cell.s = { ...excelStyles.dataNumber, font: { ...excelStyles.dataNumber.font, color: { rgb: '34C759' } } };
-            }
-          }
-        } else if (c === 5) {
-          cell.s = excelStyles.dataNumber;
-          cell.t = 'n';
-          cell.z = '0.0%';
-        }
-      }
-    }
-
-    // 合计行样式
-    for (let c = 0; c < 6; c++) {
-      const cell = wsSummary[XLSX.utils.encode_cell({ r: summaryTotalRow, c })];
-      if (!cell) continue;
-      if (c < 2) {
-        cell.s = excelStyles.totalRow;
-      } else if (c >= 2 && c <= 4) {
-        cell.s = excelStyles.totalNumber;
+        if (!cell || typeof cell.v !== 'number') continue;
         cell.t = 'n';
-        cell.z = '"¥"#,##0.00';
-      } else if (c === 5) {
-        cell.s = excelStyles.totalNumber;
-        cell.t = 'n';
-        cell.z = '0.0%';
+        cell.z = c === 5 ? '0.0%' : '"¥"#,##0.00';
       }
     }
 
@@ -784,24 +829,20 @@ async function exportToExcel(year, month) {
 
     let currentR = 0;
     const mergeRanges = [];
-    const tableHeaderRows = [];
-    const sectionHeaderRows = [];
 
     Object.keys(catGroups).forEach(key => {
       const txs = catGroups[key];
       if (txs.length === 0) return; // 只列出有交易的分类
-      
+
       const cat = window.CoinFlowCategories.getCategory(key);
       const spent = txs.reduce((sum, item) => sum + item.amount, 0);
 
       // 分类区块头
-      sectionHeaderRows.push(currentR);
       categoryRows.push([`${cat.emoji} ${cat.name}明细统计 (共 ${txs.length} 笔, 合计: ¥${spent.toFixed(2)})`]);
       mergeRanges.push({ s: { r: currentR, c: 0 }, e: { r: currentR, c: 3 } });
       currentR++;
 
       // 表头
-      tableHeaderRows.push(currentR);
       categoryRows.push(['序号', '日期', '消费金额(元)', '备注说明']);
       currentR++;
 
@@ -829,33 +870,14 @@ async function exportToExcel(year, month) {
     const wsCategory = XLSX.utils.aoa_to_sheet(categoryRows);
     wsCategory['!merges'] = mergeRanges;
 
-    // 应用样式到分类明细
+    // 金额列 (C) 数字格式
     const catRange = wsCategory['!ref'] ? XLSX.utils.decode_range(wsCategory['!ref']) : null;
     if (catRange) {
       for (let r = catRange.s.r; r <= catRange.e.r; r++) {
-        if (sectionHeaderRows.includes(r)) {
-          const cell = wsCategory[XLSX.utils.encode_cell({ r, c: 0 })];
-          if (cell) cell.s = excelStyles.sectionHeader;
-        } else if (tableHeaderRows.includes(r)) {
-          for (let c = 0; c < 4; c++) {
-            const cell = wsCategory[XLSX.utils.encode_cell({ r, c })];
-            if (cell) cell.s = excelStyles.tableHeader;
-          }
-        } else {
-          // 普通数据行样式
-          const numCell = wsCategory[XLSX.utils.encode_cell({ r, c: 2 })];
-          if (numCell && numCell.v !== undefined && !isNaN(parseFloat(numCell.v))) {
-            numCell.t = 'n';
-            numCell.z = '"¥"#,##0.00';
-            numCell.s = excelStyles.dataNumber;
-            
-            const cell0 = wsCategory[XLSX.utils.encode_cell({ r, c: 0 })];
-            const cell1 = wsCategory[XLSX.utils.encode_cell({ r, c: 1 })];
-            const cell3 = wsCategory[XLSX.utils.encode_cell({ r, c: 3 })];
-            if (cell0) cell0.s = excelStyles.dataRow;
-            if (cell1) cell1.s = excelStyles.dataRow;
-            if (cell3) cell3.s = excelStyles.dataRow;
-          }
+        const numCell = wsCategory[XLSX.utils.encode_cell({ r, c: 2 })];
+        if (numCell && typeof numCell.v === 'number') {
+          numCell.t = 'n';
+          numCell.z = '"¥"#,##0.00';
         }
       }
     }
@@ -891,46 +913,13 @@ async function exportToExcel(year, month) {
       { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }
     ];
 
-    if (wsDetail['A1']) wsDetail['A1'].s = excelStyles.title;
-
-    // 表头样式 (r:2)
-    for (let c = 0; c < 5; c++) {
-      const cell = wsDetail[XLSX.utils.encode_cell({ r: 2, c })];
-      if (cell) cell.s = excelStyles.tableHeader;
-    }
-
-    // 数据行样式
-    for (let r = 3; r < 3 + detailData.length; r++) {
-      // 隔行变色
-      const rowBg = r % 2 === 0 ? 'F9F9FB' : 'FFFFFF';
-      const cellStyle = { ...excelStyles.dataRow, fill: { fgColor: { rgb: rowBg } } };
-      const numStyle = { ...excelStyles.dataNumber, fill: { fgColor: { rgb: rowBg } } };
-
-      for (let c = 0; c < 5; c++) {
-        const cell = wsDetail[XLSX.utils.encode_cell({ r, c })];
-        if (!cell) continue;
-        if (c === 3) {
-          cell.s = numStyle;
-          cell.t = 'n';
-          cell.z = '"¥"#,##0.00';
-        } else {
-          cell.s = cellStyle;
-        }
-      }
-    }
-
-    // 合计行样式 (最后一行)
-    const totalR = 3 + detailData.length;
-    for (let c = 0; c < 5; c++) {
-      const cell = wsDetail[XLSX.utils.encode_cell({ r: totalR, c })];
-      if (!cell) continue;
-      if (c === 3) {
-        cell.s = excelStyles.totalNumber;
-        cell.t = 'n';
-        cell.z = '"¥"#,##0.00';
-      } else {
-        cell.s = excelStyles.totalRow;
-      }
+    // 金额列 (D) 数字格式，含最后一行合计
+    const detailTotalRow = 3 + detailData.length;
+    for (let r = 3; r <= detailTotalRow; r++) {
+      const cell = wsDetail[XLSX.utils.encode_cell({ r, c: 3 })];
+      if (!cell || typeof cell.v !== 'number') continue;
+      cell.t = 'n';
+      cell.z = '"¥"#,##0.00';
     }
 
     autoFitColumns(wsDetail);

@@ -6,6 +6,7 @@
   const btnCheck = document.getElementById('btn-check-update');
   const statusEl = document.getElementById('about-update-status');
   const btnRestart = document.getElementById('btn-restart-install');
+  const perfSelect = document.getElementById('about-perf-mode');
 
   let hasInitialized = false;
   let versionLoaded = false;
@@ -111,18 +112,33 @@
     }
   }
 
+  // 「渲染模式」三态开关：对应 CoinFlowPerf.setLite 的 自动/强制精简/强制完整
+  function syncPerfSelect() {
+    if (!perfSelect || !window.CoinFlowPerf) return;
+    let stored = null;
+    try {
+      stored = window.localStorage.getItem('coinflow:perf-lite');
+    } catch (e) { /* localStorage 不可用时按自动处理 */ }
+    perfSelect.value = stored === '1' ? 'lite' : stored === '0' ? 'full' : 'auto';
+  }
+
+  function onPerfModeChange() {
+    if (!perfSelect || !window.CoinFlowPerf) return;
+    const value = perfSelect.value;
+    window.CoinFlowPerf.setLite(value === 'lite' ? true : value === 'full' ? false : null);
+    const label = value === 'lite' ? '精简模式（已关闭模糊与动画）'
+      : value === 'full' ? '完整效果' : '自动检测';
+    window.CoinFlowUtils.showToast(`渲染模式已切换：${label}`, 'success');
+  }
+
   function init() {
     if (hasInitialized) return;
     hasInitialized = true;
 
     if (btnClose) btnClose.addEventListener('click', close);
-    if (modal) {
-      modal.addEventListener('click', (event) => {
-        if (event.target === modal) close();
-      });
-    }
     if (btnCheck) btnCheck.addEventListener('click', onCheckClick);
     if (btnRestart) btnRestart.addEventListener('click', onRestartClick);
+    if (perfSelect) perfSelect.addEventListener('change', onPerfModeChange);
 
     if (updater && typeof updater.onStatus === 'function') {
       updater.onStatus(handleStatus);
@@ -132,11 +148,12 @@
   function open() {
     init();
     loadVersion();
-    if (modal) modal.classList.add('active');
+    syncPerfSelect();
+    if (modal) window.CoinFlowUtils.openModal(modal);
   }
 
   function close() {
-    if (modal) modal.classList.remove('active');
+    if (modal) window.CoinFlowUtils.closeModal(modal);
   }
 
   window.CoinFlowAbout = { init, open, close };

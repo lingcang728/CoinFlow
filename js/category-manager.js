@@ -38,6 +38,16 @@
       emojiTouched = emojiInput.value.trim() !== '';
       updatePreview();
     });
+    emojiInput.addEventListener('blur', () => {
+      // 输入框不再用 maxlength 限长（UTF-16 码元计数会切碎组合 emoji），
+      // blur 时按 grapheme cluster 归一化，让用户看到实际会存入的图标。
+      if (typeof window.CoinFlowCategories.normalizeEmoji !== 'function') return;
+      const normalized = window.CoinFlowCategories.normalizeEmoji(emojiInput.value, '');
+      if (normalized && normalized !== emojiInput.value) {
+        emojiInput.value = normalized;
+        updatePreview();
+      }
+    });
     colorInput.addEventListener('input', () => {
       colorTouched = true;
       updatePreview();
@@ -82,8 +92,15 @@
 
   async function openModal() {
     window.CoinFlowUtils.triggerHaptic('light');
-    modal.classList.add('active');
-    await window.CoinFlowCategories.init();
+    window.CoinFlowUtils.openModal(modal);
+    try {
+      await window.CoinFlowCategories.init();
+    } catch (error) {
+      // init 失败不应把整段 openModal 变成 unhandled rejection；
+      // 弹窗照常打开并提示，用户可关闭重试（init 已可重试）。
+      console.error('分类数据初始化失败:', error);
+      window.CoinFlowUtils.showToast('分类数据加载失败，请关闭后重试', 'error');
+    }
     resetEditor();
     await renderList();
   }
@@ -93,7 +110,7 @@
       clearTimeout(nameMatchTimer);
       nameMatchTimer = null;
     }
-    modal.classList.remove('active');
+    window.CoinFlowUtils.closeModal(modal);
   }
 
   async function renderList() {
@@ -106,6 +123,7 @@
       row.type = 'button';
       row.className = 'category-manager-row';
       row.classList.toggle('active', cat.key === selectedKey);
+      row.setAttribute('aria-pressed', cat.key === selectedKey ? 'true' : 'false');
       row.dataset.category = cat.key;
 
       const usedCount = usageMap[cat.key] || 0;
@@ -125,7 +143,9 @@
   function updateListSelection() {
     if (!listEl) return;
     listEl.querySelectorAll('.category-manager-row').forEach(row => {
-      row.classList.toggle('active', row.dataset.category === selectedKey);
+      const isActive = row.dataset.category === selectedKey;
+      row.classList.toggle('active', isActive);
+      row.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
   }
 
@@ -164,7 +184,10 @@
     btnDelete.textContent = '删除';
     updatePreview();
     if (listEl) {
-      listEl.querySelectorAll('.category-manager-row').forEach(row => row.classList.remove('active'));
+      listEl.querySelectorAll('.category-manager-row').forEach(row => {
+        row.classList.remove('active');
+        row.setAttribute('aria-pressed', 'false');
+      });
     }
   }
 
@@ -224,6 +247,23 @@
   async function deleteSelectedCategory() {
     if (!selectedKey || saving) return;
     const keyBeingDeleted = selectedKey;
+    const cat = window.CoinFlowCategories.getCategory(keyBeingDeleted);
+
+    // 与账单删除一致走二次确认；删除会连带移除该分类预算，历史账单保留原名。
+    let usedCount = 0;
+    try {
+      const usageMap = await window.CoinFlowDB.getCategoryUsageCounts([keyBeingDeleted]);
+      usedCount = usageMap[keyBeingDeleted] || 0;
+    } catch (error) {
+      console.error('读取分类用量失败:', error);
+    }
+    const confirmed = await window.CoinFlowUtils.showConfirm(
+      usedCount > 0
+        ? `删除分类「${cat.name}」？${usedCount} 笔历史账单将保留原分类名。`
+        : `删除分类「${cat.name}」？该分类的预算设置将一并移除。`,
+      { danger: true, okText: '删除' }
+    );
+    if (!confirmed) return;
 
     try {
       setSaving(true);

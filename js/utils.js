@@ -1,21 +1,13 @@
 // CoinFlow 常用工具函数与全局配置
-const CATEGORIES = {
-  food: { name: '饮食', emoji: '🍚', color: '#FF6B6B', class: 'food' },
-  drinks: { name: '奶茶零食', emoji: '🧋', color: '#A855F7', class: 'drinks' },
-  shopping: { name: '网购', emoji: '🛒', color: '#F59E0B', class: 'shopping' },
-  transport: { name: '交通', emoji: '🚌', color: '#3B82F6', class: 'transport' },
-  entertainment: { name: '娱乐', emoji: '🎮', color: '#EC4899', class: 'entertainment' },
-  housing: { name: '宿舍生活', emoji: '🏠', color: '#10B981', class: 'housing' },
-  social: { name: '社交', emoji: '👥', color: '#06B6D4', class: 'social' },
-  study: { name: '学习', emoji: '📚', color: '#8B5CF6', class: 'study' }
-};
 
-// 格式化金额：如 1234.5 -> ¥1,234.50
+// 格式化金额：如 1234.5 -> ¥1,234.50；负数显示为 -¥1,234.50（负号在 ¥ 前）
 function formatAmount(amount) {
-  return '¥' + parseFloat(amount).toLocaleString('zh-CN', {
+  const value = parseFloat(amount);
+  const formatted = Math.abs(value).toLocaleString('zh-CN', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
+  return (value < 0 ? '-¥' : '¥') + formatted;
 }
 
 // 格式化日期：
@@ -26,6 +18,7 @@ function formatFriendlyDate(dateStr) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const dateObj = new Date(dateStr + 'T00:00:00');
+  if (Number.isNaN(dateObj.getTime())) return '';
   const compareDate = new Date(dateObj);
   compareDate.setHours(0, 0, 0, 0);
   
@@ -36,6 +29,10 @@ function formatFriendlyDate(dateStr) {
   if (diffDays === 1) return '昨天';
   if (diffDays === 2) return '前天';
 
+  // 跨年时带上年份，避免「3月5日」看不出是哪一年。
+  if (dateObj.getFullYear() !== today.getFullYear()) {
+    return `${dateObj.getFullYear()}年${dateObj.getMonth() + 1}月${dateObj.getDate()}日`;
+  }
   return `${dateObj.getMonth() + 1}月${dateObj.getDate()}日`;
 }
 
@@ -147,9 +144,16 @@ class EventBus {
     this.events[event].push(callback);
   }
   emit(event, data) {
-    if (this.events[event]) {
-      this.events[event].forEach(cb => cb(data));
-    }
+    if (!this.events[event]) return;
+    // 单个监听器抛错不能中断其余监听器：否则保存已落库但后续
+    // emit('dataChanged') 被跳过，页面不刷新，用户看到"保存失败"的伪失败。
+    this.events[event].slice().forEach(cb => {
+      try {
+        cb(data);
+      } catch (error) {
+        console.error(`CoinFlow event listener failed: ${event}`, error);
+      }
+    });
   }
 }
 
@@ -162,9 +166,14 @@ function showToast(message, type = 'info') {
   if (!toast) {
     toast = document.createElement('div');
     toast.id = 'coinflow-toast';
+    // live region：读屏才能感知操作反馈；error 用 alert 打断式播报。
+    // 创建时就带上 role/aria-live 再入 DOM，读屏在插入时点即登记为播报区。
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    toast.setAttribute('aria-atomic', 'true');
     toast.style.cssText = `
       position: fixed;
-      bottom: 85px;
+      bottom: 24px;
       left: 50%;
       transform: translateX(-50%) translateY(20px);
       background: rgba(20, 20, 30, 0.9);
@@ -174,7 +183,7 @@ function showToast(message, type = 'info') {
       border-radius: 20px;
       font-size: 13px;
       font-weight: 500;
-      z-index: 9999;
+      z-index: 10001;
       opacity: 0;
       pointer-events: none;
       box-shadow: 0 5px 20px rgba(0,0,0,0.5);
@@ -184,6 +193,8 @@ function showToast(message, type = 'info') {
     `;
     document.body.appendChild(toast);
   }
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  toast.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
 
   // 根据类型显示颜色
   if (type === 'success') {
@@ -200,6 +211,8 @@ function showToast(message, type = 'info') {
     toast.style.color = '#fff';
   }
 
+  // 先清空再赋值，保证相同文案连续弹出时读屏也会重复播报
+  toast.textContent = '';
   toast.textContent = message;
   toast.style.opacity = '1';
   toast.style.transform = 'translateX(-50%) translateY(0)';
@@ -215,6 +228,127 @@ function showToast(message, type = 'info') {
   }, 2500);
 }
 
+// ===== 模态框通用无障碍管理 =====
+// 与下方 showConfirm（alertdialog）配套的普通弹窗管理：role=dialog + aria-modal +
+// aria-labelledby、打开时焦点移入弹窗、Tab 焦点圈在弹窗内、Escape 与遮罩点击关闭、
+// 关闭后焦点还原到触发元素。静态弹窗（预算/分类/关于）与动态编辑弹窗统一走这里。
+const modalStack = [];
+const modalFocusMap = new WeakMap();
+
+function modalDialogEl(overlay) {
+  return overlay.querySelector('.bottom-sheet, .desktop-modal') || overlay;
+}
+
+function isFocusableElement(el) {
+  if (el.disabled) return false;
+  if (el.closest('[hidden]')) return false;
+  return el.getClientRects().length > 0;
+}
+
+function modalFocusableList(overlay) {
+  const dialog = modalDialogEl(overlay);
+  return Array.from(dialog.querySelectorAll(
+    'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
+  )).filter(el => el.getAttribute('tabindex') !== '-1' && isFocusableElement(el));
+}
+
+function ensureModalSemantics(overlay) {
+  if (overlay.dataset.modalBound === '1') return;
+  overlay.dataset.modalBound = '1';
+  const dialog = modalDialogEl(overlay);
+  if (!dialog.hasAttribute('role')) {
+    dialog.setAttribute('role', 'dialog');
+  }
+  dialog.setAttribute('aria-modal', 'true');
+  if (!dialog.hasAttribute('aria-label') && !dialog.hasAttribute('aria-labelledby')) {
+    const heading = dialog.querySelector('h1, h2, h3');
+    if (heading) {
+      if (!heading.id) {
+        heading.id = `${overlay.id || 'coinflow-modal'}-title`;
+      }
+      dialog.setAttribute('aria-labelledby', heading.id);
+    } else {
+      dialog.setAttribute('aria-label', '弹窗');
+    }
+  }
+  // 统一支持点遮罩空白处关闭
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay) {
+      closeModal(overlay);
+    }
+  });
+}
+
+function openModal(overlay, options = {}) {
+  if (!overlay) return;
+  ensureModalSemantics(overlay);
+  if (!modalStack.includes(overlay)) {
+    modalFocusMap.set(overlay, document.activeElement);
+    modalStack.push(overlay);
+  }
+  overlay.classList.add('active');
+  const dialog = modalDialogEl(overlay);
+  if (!dialog.hasAttribute('tabindex')) {
+    dialog.setAttribute('tabindex', '-1');
+  }
+  const preferred = options.initialFocus ? overlay.querySelector(options.initialFocus) : null;
+  const target = preferred || modalFocusableList(overlay)[0] || dialog;
+  requestAnimationFrame(() => {
+    if (modalStack.includes(overlay) && typeof target.focus === 'function') {
+      target.focus({ preventScroll: true });
+    }
+  });
+}
+
+function closeModal(overlay) {
+  if (!overlay) return;
+  overlay.classList.remove('active');
+  const index = modalStack.indexOf(overlay);
+  if (index !== -1) modalStack.splice(index, 1);
+  const previous = modalFocusMap.get(overlay);
+  modalFocusMap.delete(overlay);
+  const active = document.activeElement;
+  // 仅当焦点还留在弹窗里或已丢到 body 时才还原，避免抢走用户已点到别处的焦点
+  if (previous && previous.isConnected && typeof previous.focus === 'function' &&
+      (active === document.body || active === document.documentElement || overlay.contains(active))) {
+    previous.focus({ preventScroll: true });
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  const top = modalStack[modalStack.length - 1];
+  if (!top || !top.classList.contains('active')) return;
+  if (event.key === 'Escape') {
+    // 弹窗内的日期弹层还开着时，交给 date-picker 自己的 Esc 处理只关弹层
+    if (top.querySelector('.date-picker-popover:not([hidden])')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    closeModal(top);
+    return;
+  }
+  if (event.key === 'Tab') {
+    const focusables = modalFocusableList(top);
+    const dialog = modalDialogEl(top);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      dialog.focus({ preventScroll: true });
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || !top.contains(active)) {
+        event.preventDefault();
+        last.focus({ preventScroll: true });
+      }
+    } else if (active === last || !top.contains(active)) {
+      event.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+  }
+});
+
 // 应用内确认弹窗，替代原生 confirm()。
 // Electron/Windows 下原生 confirm/alert 会阻塞渲染进程且关闭后窗口键盘焦点丢失
 // （输入框无法再输入，表现为「卡死」），因此一律使用应用内弹窗。
@@ -224,8 +358,8 @@ function showConfirm(message, options = {}) {
     overlay.className = 'modal-overlay active';
     overlay.style.zIndex = '10000';
     overlay.innerHTML = `
-      <div class="bottom-sheet desktop-modal" style="max-width: 360px; text-align: center;" role="alertdialog" aria-modal="true">
-        <p style="margin: 6px 0 18px; font-size: 14px; color: #fff; line-height: 1.6;"></p>
+      <div class="bottom-sheet desktop-modal" style="max-width: 360px; text-align: center;" role="alertdialog" aria-modal="true" aria-label="确认操作" aria-describedby="confirm-dialog-message">
+        <p id="confirm-dialog-message" style="margin: 6px 0 18px; font-size: 14px; color: #fff; line-height: 1.6;"></p>
         <div style="display: flex; gap: 10px;">
           <button type="button" class="btn-secondary" data-confirm-cancel style="flex: 1; padding: 10px;"></button>
           <button type="button" class="btn-primary" data-confirm-ok style="flex: 1; padding: 10px;"></button>
@@ -257,10 +391,20 @@ function showConfirm(message, options = {}) {
         event.preventDefault();
         event.stopPropagation();
         finish(false);
-      } else if (event.key === 'Enter') {
+      } else if (event.key === 'Enter' && !options.danger) {
+        // 危险操作（删除等）不允许回车直接确认，避免误删；
+        // 此时焦点在取消按钮上，回车等价于取消。
         event.preventDefault();
         event.stopPropagation();
         finish(true);
+      } else if (event.key === 'Tab') {
+        // 焦点圈在确认/取消两个按钮内，避免 Tab 逃逸到背景页面
+        event.preventDefault();
+        event.stopPropagation();
+        const focusables = [cancelBtn, okBtn];
+        const idx = focusables.indexOf(document.activeElement);
+        const step = event.shiftKey ? -1 : 1;
+        focusables[(idx + step + focusables.length) % focusables.length].focus();
       }
     }
 
@@ -272,13 +416,12 @@ function showConfirm(message, options = {}) {
     document.addEventListener('keydown', onKeydown, true);
 
     document.body.appendChild(overlay);
-    okBtn.focus();
+    (options.danger ? cancelBtn : okBtn).focus();
   });
 }
 
 // 暴露为全局对象
 window.CoinFlowUtils = {
-  CATEGORIES,
   formatAmount,
   formatFriendlyDate,
   getTodayDateString,
@@ -289,5 +432,7 @@ window.CoinFlowUtils = {
   triggerHaptic,
   events: coinFlowEvents,
   showToast,
-  showConfirm
+  showConfirm,
+  openModal,
+  closeModal
 };

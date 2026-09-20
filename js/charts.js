@@ -212,10 +212,12 @@ function createBarChart(canvas, data, labels, avgLineValue = 0) {
         ctx.lineTo(right, yPos);
         ctx.stroke();
         
-        // 绘制文字标记
+        // 绘制文字标记（按实际文本宽度右对齐，窄卡不会贴边/裁剪）
         ctx.fillStyle = 'rgba(255, 215, 0, 0.6)';
         ctx.font = `9px ${CHART_FONT_FAMILY}`;
-        ctx.fillText(`日均: ¥${avgLineValue.toFixed(1)}`, right - 65, yPos - 5);
+        ctx.textAlign = 'right';
+        const avgLabel = `日均: ¥${avgLineValue.toFixed(1)}`;
+        ctx.fillText(avgLabel, Math.max(left + ctx.measureText(avgLabel).width, right - 4), yPos - 5);
         ctx.restore();
       }
     });

@@ -53,9 +53,11 @@
     window.CoinFlowCategories.getCategoryEntries().forEach(([key, cat]) => {
       const div = document.createElement('div');
       div.className = 'form-group';
+      // 不加 required：新建分类没有对应预算值，空输入按 0 处理（与保存时的 parseFloat||0 一致），
+      // 否则新增分类后弹窗会被原生 valueMissing 校验卡住无法保存。
       div.innerHTML = `
-        <label for="budget-cat-${key}">${cat.emoji} ${window.CoinFlowUtils.escapeHtml(cat.name)}</label>
-        <input type="number" id="budget-cat-${key}" class="form-input budget-cat-input" data-category="${key}" placeholder="0" min="0" required>
+        <label for="budget-cat-${key}">${window.CoinFlowUtils.escapeHtml(cat.emoji)} ${window.CoinFlowUtils.escapeHtml(cat.name)}</label>
+        <input type="number" id="budget-cat-${key}" class="form-input budget-cat-input" data-category="${key}" placeholder="0" min="0">
       `;
       inputsGrid.appendChild(div);
     });
@@ -66,7 +68,7 @@
    */
   async function openModal() {
     window.CoinFlowUtils.triggerHaptic('light');
-    modal.classList.add('active');
+    window.CoinFlowUtils.openModal(modal);
 
     try {
       const config = await window.CoinFlowDB.getBudgetConfig();
@@ -91,7 +93,7 @@
    * 关闭弹窗
    */
   function closeModal() {
-    modal.classList.remove('active');
+    window.CoinFlowUtils.closeModal(modal);
   }
 
   /**
@@ -140,12 +142,13 @@
       return;
     }
 
-    const baseAmount = Math.floor(disposable / inputs.length);
-    let assigned = 0;
+    // 累计取整分配：总额精确等于 disposable，余量按序摊到前几个分类，
+    // 避免 disposable < 分类数时全部额度塞给最后一个分类。
+    let allocated = 0;
     inputs.forEach((input, index) => {
-      const amount = index === inputs.length - 1 ? disposable - assigned : baseAmount;
-      input.value = Math.max(0, Math.round(amount));
-      assigned += amount;
+      const cumulative = Math.round((disposable * (index + 1)) / inputs.length);
+      input.value = Math.max(0, cumulative - allocated);
+      allocated = cumulative;
     });
 
     updateBudgetCalculations();
@@ -173,8 +176,7 @@
       id: 'current',
       monthlyIncome: income,
       savingsTarget: savings,
-      categoryBudgets: categoryBudgets,
-      lastResetMonth: `${window.CoinFlowState.currentYear}-${String(window.CoinFlowState.currentMonth).padStart(2, '0')}`
+      categoryBudgets: categoryBudgets
     };
 
     try {

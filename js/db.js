@@ -9,6 +9,7 @@ let dbPromise = null;
 let ledgerPromise = null;
 let ledgerCache = null;
 let ledgerWriteQueue = Promise.resolve();
+let cloudSyncToastShown = false;
 
 function getDB() {
   if (!window.idb || typeof window.idb.openDB !== 'function') {
@@ -49,8 +50,7 @@ const DEFAULT_BUDGET = {
     housing: 240,
     social: 120,
     study: 100
-  },
-  lastResetMonth: ''
+  }
 };
 
 function clone(value) {
@@ -94,10 +94,30 @@ function maxTransactionId(transactions) {
   }, 0);
 }
 
+// JSON 合法但字段畸形（手改 / 同步盘写坏）的记录会在渲染路径上抛
+// localeCompare / toFixed TypeError。这里做逐条兜底归一：宁可把坏字段
+// 修成安全值并保留记录，也不让一条脏数据崩掉整月列表。
+function sanitizeTransactionRecord(tx) {
+  if (!tx || typeof tx !== 'object') return null;
+  const amount = Number(tx.amount);
+  const createdAt = Number(tx.createdAt);
+  return {
+    ...tx,
+    amount: Number.isFinite(amount) ? amount : 0,
+    date: typeof tx.date === 'string' ? tx.date : (tx.date == null ? '' : String(tx.date)),
+    category: typeof tx.category === 'string' ? tx.category : (tx.category == null ? '' : String(tx.category)),
+    note: tx.note == null ? '' : String(tx.note),
+    createdAt: Number.isFinite(createdAt) ? createdAt : 0
+  };
+}
+
 function normalizeLedger(raw) {
   const data = { ...emptyLedger(), ...(raw || {}) };
-  data.transactions = Array.isArray(data.transactions) ? data.transactions : [];
-  data.categories = Array.isArray(data.categories) ? data.categories : [];
+  data.transactions = (Array.isArray(data.transactions) ? data.transactions : [])
+    .map(sanitizeTransactionRecord)
+    .filter(Boolean);
+  data.categories = (Array.isArray(data.categories) ? data.categories : [])
+    .filter(category => category && typeof category === 'object');
   data.budget = data.budget || null;
   data.nextTransactionId = Math.max(Number(data.nextTransactionId) || 1, maxTransactionId(data.transactions) + 1);
   return data;
@@ -112,15 +132,19 @@ function hasIndexedDBMigrationCompleted(ledger) {
   }
 }
 
-function markIndexedDBMigrationComplete(ledger) {
-  ledger.indexedDBMigrationComplete = true;
-  ledger.indexedDBMigrationCompletedAt = ledger.indexedDBMigrationCompletedAt || new Date().toISOString();
+function setLocalStorageMigrationMarker() {
   try {
     if (window.localStorage) {
       window.localStorage.setItem(INDEXEDDB_MIGRATION_MARKER, '1');
     }
   } catch (_error) {
   }
+}
+
+function markIndexedDBMigrationComplete(ledger) {
+  ledger.indexedDBMigrationComplete = true;
+  ledger.indexedDBMigrationCompletedAt = ledger.indexedDBMigrationCompletedAt || new Date().toISOString();
+  setLocalStorageMigrationMarker();
 }
 
 async function readIndexedDBSnapshot() {
@@ -132,8 +156,9 @@ async function readIndexedDBSnapshot() {
       budget: await db.get('budget', 'current')
     };
   } catch (error) {
+    // 返回 null 表示「读取失败」而非「真的没有旧数据」，由调用方决定是否允许标记迁移完成。
     console.warn('CoinFlow IndexedDB migration skipped:', error);
-    return { transactions: [], categories: [], budget: null };
+    return null;
   }
 }
 
@@ -164,14 +189,27 @@ async function getLedgerData() {
       if (response && response.warning && window.CoinFlowUtils && typeof window.CoinFlowUtils.showToast === 'function') {
         window.CoinFlowUtils.showToast(response.warning, response.recoveryFailed ? 'error' : 'warning');
       }
+      if (response && response.cloudSynced && !cloudSyncToastShown &&
+        window.CoinFlowUtils && typeof window.CoinFlowUtils.showToast === 'function') {
+        // OneDrive「已知文件夹移动」会把 Documents 重定向到同步目录：账本明文上云、
+        // 同步持锁可致写失败、多机冲突副本不被识别。每次启动最多提示一次。
+        cloudSyncToastShown = true;
+        window.CoinFlowUtils.showToast('账本目录位于 OneDrive 同步文件夹中，同步可能占用文件导致保存失败，建议改用纯本地目录', 'warning');
+      }
       let ledger = normalizeLedger(response && response.data);
       const isEmpty = ledger.transactions.length === 0 && ledger.categories.length === 0 && !ledger.budget;
       const migrationComplete = hasIndexedDBMigrationCompleted(ledger);
+      const ledgerFileExists = Boolean(response && response.exists);
       let shouldWriteLedger = false;
+      let migrationSourceFailed = false;
 
-      if ((!response.exists || isEmpty) && !migrationComplete && !(response && response.recoveryFailed)) {
+      if ((!ledgerFileExists || isEmpty) && !migrationComplete && !(response && response.recoveryFailed)) {
         const legacy = await readIndexedDBSnapshot();
-        if (legacy.transactions.length > 0 || legacy.categories.length > 0 || legacy.budget) {
+        if (legacy === null) {
+          // 迁移源读取失败（瞬时故障）：不标记迁移完成，下次启动重试，
+          // 避免旧 IndexedDB 数据因「假完成」标记而永久搁浅。
+          migrationSourceFailed = true;
+        } else if (legacy.transactions.length > 0 || legacy.categories.length > 0 || legacy.budget) {
           ledger = normalizeLedger({
             ...ledger,
             transactions: legacy.transactions,
@@ -185,9 +223,14 @@ async function getLedgerData() {
       }
 
       if (ledger.indexedDBMigrationComplete) {
+        // 文件里已有持久标记，同步 localStorage 加速标记即可。
         markIndexedDBMigrationComplete(ledger);
-      } else if (!(response && response.recoveryFailed)) {
-        markIndexedDBMigrationComplete(ledger);
+      } else if (!(response && response.recoveryFailed) && !migrationSourceFailed) {
+        // 只先把标记写到账本对象上、随本次写盘一起落盘；
+        // localStorage 加速标记必须等 writeLedgerData 成功后再落，
+        // 否则写失败会让「迁移完成」先于数据持久化，旧数据永久搁浅。
+        ledger.indexedDBMigrationComplete = true;
+        ledger.indexedDBMigrationCompletedAt = ledger.indexedDBMigrationCompletedAt || new Date().toISOString();
         shouldWriteLedger = true;
       }
 
@@ -196,6 +239,9 @@ async function getLedgerData() {
         // 先以内存数据继续运行，后续任何一次成功保存都会把状态补写回磁盘。
         try {
           await writeLedgerData(ledger);
+          if (ledger.indexedDBMigrationComplete) {
+            setLocalStorageMigrationMarker();
+          }
         } catch (writeError) {
           console.error('CoinFlow initial ledger write failed:', writeError);
           if (window.CoinFlowUtils && typeof window.CoinFlowUtils.showToast === 'function') {
@@ -220,13 +266,16 @@ async function getLedgerData() {
 
 async function saveLedgerMutation(mutator) {
   return queueLedgerWrite(async () => {
-    const ledger = await getLedgerData();
+    // getLedgerData 返回的是 ledgerCache 本体，mutator 必须作用于副本：
+    // 否则写盘失败时会留下"磁盘未变、内存已变"的幽灵数据（重启即丢）。
+    const ledger = clone(await getLedgerData());
     try {
       const result = await mutator(ledger);
       await writeLedgerData(ledger);
       return result;
     } finally {
-      // 变更已应用到内存缓存；无论写盘成败都要让派生缓存失效，避免读到旧数据。
+      // 无论写盘成败都让派生缓存失效：成功路径下数据已变，失败路径下
+      // 重新过滤一遍未变的缓存也只是多花一次 O(n)，保证不会出现陈旧读。
       invalidateDerivedCaches();
     }
   });
@@ -257,21 +306,6 @@ async function saveBudgetConfig(config) {
   return config;
 }
 
-async function removeCategoryBudget(categoryKey) {
-  const config = await getBudgetConfig();
-  if (!config.categoryBudgets || !(categoryKey in config.categoryBudgets)) {
-    return false;
-  }
-
-  const nextCategoryBudgets = { ...config.categoryBudgets };
-  delete nextCategoryBudgets[categoryKey];
-  await saveBudgetConfig({
-    ...config,
-    categoryBudgets: nextCategoryBudgets
-  });
-  return true;
-}
-
 async function getAllCategories() {
   const ledger = await getLedgerData();
   if (ledger) {
@@ -283,11 +317,14 @@ async function getAllCategories() {
   return db.getAll('categories');
 }
 
-async function saveCategory(category) {
+// options.removeBudgetKey：在同一账本写入里顺带摘除该分类的预算项，
+// 供"删除分类"使用，避免分类记录与预算配置分两次落盘留下孤儿 key。
+async function saveCategory(category, options = {}) {
   const nextCategory = {
     ...category,
     updatedAt: category.updatedAt || Date.now()
   };
+  const removeBudgetKey = options.removeBudgetKey;
 
   const ledger = await getLedgerData();
   if (ledger) {
@@ -298,12 +335,25 @@ async function saveCategory(category) {
       } else {
         nextLedger.categories[index] = nextCategory;
       }
+      if (removeBudgetKey && nextLedger.budget && nextLedger.budget.categoryBudgets) {
+        const nextCategoryBudgets = { ...nextLedger.budget.categoryBudgets };
+        delete nextCategoryBudgets[removeBudgetKey];
+        nextLedger.budget = { ...nextLedger.budget, categoryBudgets: nextCategoryBudgets };
+      }
       return clone(nextCategory);
     });
   }
 
   const db = await getDB();
   await db.put('categories', nextCategory);
+  if (removeBudgetKey) {
+    const config = await db.get('budget', 'current');
+    if (config && config.categoryBudgets && removeBudgetKey in config.categoryBudgets) {
+      const nextCategoryBudgets = { ...config.categoryBudgets };
+      delete nextCategoryBudgets[removeBudgetKey];
+      await db.put('budget', { ...config, categoryBudgets: nextCategoryBudgets }, 'current');
+    }
+  }
   return nextCategory;
 }
 
@@ -328,20 +378,6 @@ async function saveCategories(categories) {
   nextCategories.forEach(category => tx.store.put(category));
   await tx.done;
   return nextCategories;
-}
-
-async function deleteCategory(key) {
-  const ledger = await getLedgerData();
-  if (ledger) {
-    return saveLedgerMutation((nextLedger) => {
-      nextLedger.categories = nextLedger.categories.filter(category => category.key !== key);
-      return true;
-    });
-  }
-
-  const db = await getDB();
-  await db.delete('categories', key);
-  return true;
 }
 
 async function clearCategories() {
@@ -390,6 +426,16 @@ async function getCategoryUsageCounts(keys) {
   return counts;
 }
 
+function isValidDateString(value) {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() + 1 === month && date.getDate() === day;
+}
+
 function normalizeTransactionInput(tx) {
   return {
     amount: parseFloat(tx.amount),
@@ -400,8 +446,24 @@ function normalizeTransactionInput(tx) {
   };
 }
 
+function isValidTransactionInput(tx) {
+  return Boolean(tx) &&
+    Number.isFinite(tx.amount) && tx.amount > 0 &&
+    Boolean(tx.category) &&
+    isValidDateString(tx.date);
+}
+
+// 导入去重指纹：同一文件二次导入或日期区间重叠的账单不应静默翻倍入账。
+function transactionFingerprint(tx) {
+  const amount = Number.isFinite(tx.amount) ? tx.amount.toFixed(2) : String(tx.amount);
+  return `${tx.date}|${amount}|${tx.category}|${tx.note || ''}`;
+}
+
 async function addTransaction(tx) {
   const transactionInput = normalizeTransactionInput(tx);
+  if (!isValidTransactionInput(transactionInput)) {
+    throw new Error('账单数据无效，请检查金额与日期');
+  }
 
   const ledger = await getLedgerData();
   if (ledger) {
@@ -422,32 +484,116 @@ async function addTransaction(tx) {
 async function addTransactions(transactions) {
   const transactionInputs = (Array.isArray(transactions) ? transactions : [])
     .map(normalizeTransactionInput)
-    .filter(tx => Number.isFinite(tx.amount) && tx.amount > 0 && tx.category && tx.date);
+    .filter(isValidTransactionInput);
 
   if (transactionInputs.length === 0) return [];
 
   const ledger = await getLedgerData();
   if (ledger) {
+    // 先用当前缓存做一次预筛：整批都是重复行时直接返回，
+    // 避免「二次导入同一文件」还触发一次全量账本重写。
+    const preSeen = new Set(ledger.transactions.map(transactionFingerprint));
+    const freshInputs = transactionInputs.filter(tx => {
+      const fingerprint = transactionFingerprint(tx);
+      if (preSeen.has(fingerprint)) return false;
+      preSeen.add(fingerprint);
+      return true;
+    });
+    if (freshInputs.length === 0) {
+      const nothingSaved = [];
+      nothingSaved.skippedCount = transactionInputs.length;
+      return nothingSaved;
+    }
+
     return saveLedgerMutation((nextLedger) => {
-      const saved = transactionInputs.map((tx) => {
+      // 与存量交易做指纹比对（同批次内部也互相去重），跳过重复导入的行。
+      const seen = new Set(nextLedger.transactions.map(transactionFingerprint));
+      const saved = [];
+      transactionInputs.forEach((tx) => {
+        const fingerprint = transactionFingerprint(tx);
+        if (seen.has(fingerprint)) return;
+        seen.add(fingerprint);
         const transaction = { id: nextLedger.nextTransactionId, ...tx };
         nextLedger.nextTransactionId += 1;
         nextLedger.transactions.push(transaction);
-        return clone(transaction);
+        saved.push(clone(transaction));
       });
       nextLedger.nextTransactionId = maxTransactionId(nextLedger.transactions) + 1;
+      // 附带被跳过的重复条数，供导入提示「N 条已存在被跳过」。
+      saved.skippedCount = transactionInputs.length - saved.length;
       return saved;
     });
   }
 
   const db = await getDB();
+  const existing = await db.getAll('transactions');
+  const seen = new Set(existing.map(transactionFingerprint));
   const tx = db.transaction('transactions', 'readwrite');
   const saved = [];
   for (const transactionInput of transactionInputs) {
+    const fingerprint = transactionFingerprint(transactionInput);
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
     const id = await tx.store.add(transactionInput);
     saved.push({ id, ...transactionInput });
   }
   await tx.done;
+  saved.skippedCount = transactionInputs.length - saved.length;
+  return saved;
+}
+
+// 通用导入原子写：分类的新建/恢复与交易追加合并为同一次账本写入
+// （浏览器兜底路径下同属一个 IndexedDB 事务），避免「分类已入库但
+// 交易写盘失败」留下无人引用的孤儿分类。
+async function applyImportBatch({ categories = [], transactions = [] } = {}) {
+  const categoryRecords = (Array.isArray(categories) ? categories : [])
+    .filter(category => category && typeof category === 'object' && category.key)
+    .map(category => ({ ...category, updatedAt: category.updatedAt || Date.now() }));
+  const transactionInputs = (Array.isArray(transactions) ? transactions : [])
+    .map(normalizeTransactionInput)
+    .filter(isValidTransactionInput);
+
+  const ledger = await getLedgerData();
+  if (ledger) {
+    return saveLedgerMutation((nextLedger) => {
+      if (categoryRecords.length > 0) {
+        const byKey = new Map(nextLedger.categories.map(category => [category.key, category]));
+        categoryRecords.forEach(category => byKey.set(category.key, category));
+        nextLedger.categories = Array.from(byKey.values());
+      }
+      const seen = new Set(nextLedger.transactions.map(transactionFingerprint));
+      const saved = [];
+      transactionInputs.forEach((tx) => {
+        const fingerprint = transactionFingerprint(tx);
+        if (seen.has(fingerprint)) return;
+        seen.add(fingerprint);
+        const transaction = { id: nextLedger.nextTransactionId, ...tx };
+        nextLedger.nextTransactionId += 1;
+        nextLedger.transactions.push(transaction);
+        saved.push(clone(transaction));
+      });
+      nextLedger.nextTransactionId = maxTransactionId(nextLedger.transactions) + 1;
+      saved.skippedCount = transactionInputs.length - saved.length;
+      return saved;
+    });
+  }
+
+  const db = await getDB();
+  const tx = db.transaction(['transactions', 'categories'], 'readwrite');
+  const categoryStore = tx.objectStore('categories');
+  categoryRecords.forEach(category => categoryStore.put(category));
+  const transactionStore = tx.objectStore('transactions');
+  const seen = new Set((await transactionStore.getAll()).map(transactionFingerprint));
+  const saved = [];
+  for (const transactionInput of transactionInputs) {
+    const fingerprint = transactionFingerprint(transactionInput);
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    const id = await transactionStore.add(transactionInput);
+    saved.push({ id, ...transactionInput });
+  }
+  await tx.done;
+  saved.skippedCount = transactionInputs.length - saved.length;
   return saved;
 }
 
@@ -456,12 +602,16 @@ async function deleteTransaction(id) {
   const ledger = await getLedgerData();
   if (ledger) {
     return saveLedgerMutation((nextLedger) => {
+      const before = nextLedger.transactions.length;
       nextLedger.transactions = nextLedger.transactions.filter(tx => parseInt(tx.id, 10) !== parsedId);
-      return true;
+      // 对不存在的 id 返回 false，让调用方能区分「真的删了」与「没有这条记录」。
+      return nextLedger.transactions.length !== before;
     });
   }
 
   const db = await getDB();
+  const existing = await db.get('transactions', parsedId);
+  if (!existing) return false;
   await db.delete('transactions', parsedId);
   return true;
 }
@@ -507,6 +657,7 @@ async function updateTransaction(id, updatedData) {
         note: updatedData.note || '',
         date: updatedData.date
       };
+      if (!isValidTransactionInput(next)) throw new Error('账单数据无效，请检查金额与日期');
       nextLedger.transactions[index] = next;
       return clone(next);
     });
@@ -522,6 +673,7 @@ async function updateTransaction(id, updatedData) {
     note: updatedData.note || '',
     date: updatedData.date
   };
+  if (!isValidTransactionInput(newTx)) throw new Error('账单数据无效，请检查金额与日期');
   await db.put('transactions', newTx);
   return newTx;
 }
@@ -591,6 +743,11 @@ async function getMonthlyStats(year, month) {
   });
 
   const totalBudget = budgetConfig.monthlyIncome - budgetConfig.savingsTarget;
+  // 分类维度同样收敛到分位，保证"各分类之和"与"总支出"显示口径一致。
+  const roundedCategorySpent = {};
+  Object.keys(categorySpent).forEach(key => {
+    roundedCategorySpent[key] = parseFloat(categorySpent[key].toFixed(2));
+  });
 
   return {
     year,
@@ -600,7 +757,7 @@ async function getMonthlyStats(year, month) {
     remainingBudget: parseFloat((totalBudget - totalSpent).toFixed(2)),
     progressPercent: totalBudget > 0 ? parseFloat(((totalSpent / totalBudget) * 100).toFixed(1)) : 0,
     categoryBudgets: budgetConfig.categoryBudgets,
-    categorySpent,
+    categorySpent: roundedCategorySpent,
     transactions
   };
 }
@@ -615,16 +772,15 @@ async function getStorageInfo() {
 window.CoinFlowDB = {
   getBudgetConfig,
   saveBudgetConfig,
-  removeCategoryBudget,
   getAllCategories,
   saveCategory,
   saveCategories,
-  deleteCategory,
   clearCategories,
   countTransactionsByCategory,
   getCategoryUsageCounts,
   addTransaction,
   addTransactions,
+  applyImportBatch,
   deleteTransaction,
   clearTransactions,
   getTransactionById,

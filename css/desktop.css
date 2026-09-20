@@ -35,9 +35,11 @@ body {
     radial-gradient(circle at 72% -12%, rgba(255, 184, 32, 0.08), transparent 26%),
     radial-gradient(circle at 22% 106%, rgba(62, 180, 125, 0.08), transparent 28%),
     linear-gradient(135deg, #090b12 0%, #11141d 48%, #0c0f16 100%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.14) !important;
-  border-radius: 16px !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 22px 64px rgba(0, 0, 0, 0.56) !important;
+  /* 壳层铺满整个窗口（100vw/100vh），圆角+边框只会在四角露出 body 底色细缝；
+     桌面窗口内全幅铺平，仅保留顶部内高光。 */
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
   overflow: hidden !important;
 }
 
@@ -121,7 +123,9 @@ body {
 }
 
 .sidebar-nav-item:hover,
-.sidebar-utility:hover {
+.sidebar-utility:hover,
+.sidebar-nav-item:focus-visible,
+.sidebar-utility:focus-visible {
   color: #fff !important;
   background: rgba(255, 255, 255, 0.06) !important;
   border-color: rgba(255, 255, 255, 0.12) !important;
@@ -199,7 +203,8 @@ body {
   background: rgba(255, 255, 255, 0.04) !important;
 }
 
-.desktop-month-toolbar .month-nav:hover {
+.desktop-month-toolbar .month-nav:hover,
+.desktop-month-toolbar .month-nav:focus-visible {
   color: var(--primary-gold) !important;
   background: rgba(255, 255, 255, 0.09) !important;
 }
@@ -436,7 +441,7 @@ body {
 
 .desktop-section-header p {
   margin-top: 5px;
-  color: rgba(246, 247, 251, 0.45) !important;
+  color: rgba(246, 247, 251, 0.62) !important;
   font-size: 12px;
 }
 
@@ -634,7 +639,7 @@ body {
 }
 
 .legend-ratio {
-  color: rgba(246, 247, 251, 0.48);
+  color: rgba(246, 247, 251, 0.64);
   text-align: right;
   min-width: 4.8ch;
   font-variant-numeric: tabular-nums;
@@ -686,7 +691,7 @@ body {
 }
 
 .budget-progress-value small {
-  color: rgba(246, 247, 251, 0.45);
+  color: rgba(246, 247, 251, 0.62);
   font-size: 10px;
 }
 
@@ -749,7 +754,10 @@ body {
 
 .tx-row:hover,
 .tx-item-row:hover,
-.ledger-row:hover {
+.ledger-row:hover,
+.tx-row:focus-visible,
+.tx-item-row:focus-visible,
+.ledger-row:focus-visible {
   background: rgba(255, 255, 255, 0.045) !important;
 }
 
@@ -776,7 +784,7 @@ body {
 .ledger-subtitle,
 .ledger-category {
   margin-top: 3px;
-  color: rgba(246, 247, 251, 0.5) !important;
+  color: rgba(246, 247, 251, 0.64) !important;
   font-size: 12px;
   font-weight: 650;
 }
@@ -1247,7 +1255,7 @@ body {
   place-items: center;
   border: 1px solid rgba(255, 255, 255, 0.08) !important;
   border-radius: 50% !important;
-  color: rgba(246, 247, 251, 0.38) !important;
+  color: rgba(246, 247, 251, 0.62) !important;
   background: rgba(255, 255, 255, 0.035) !important;
   font-size: 20px;
   line-height: 1;
@@ -1287,6 +1295,11 @@ body {
   border-color: rgba(255, 190, 28, 0.86) !important;
   background: rgba(255, 190, 28, 0.095) !important;
   box-shadow: 0 0 18px rgba(255, 183, 0, 0.13) !important;
+}
+
+.cat-select-btn:focus-visible {
+  border-color: rgba(255, 190, 28, 0.72) !important;
+  background: rgba(255, 190, 28, 0.075) !important;
 }
 
 .cat-select-btn .category-icon {
@@ -1414,7 +1427,7 @@ body {
 
 .empty-state {
   padding: 28px 16px;
-  color: rgba(246, 247, 251, 0.48) !important;
+  color: rgba(246, 247, 251, 0.62) !important;
   text-align: center;
   font-size: 13px;
   font-weight: 720;
@@ -1546,7 +1559,9 @@ body {
     visibility: hidden !important;
     pointer-events: none !important;
     transform: translateX(calc(100% + 26px)) !important;
-    transition: none;
+    /* 关闭：visibility 延迟 200ms 等滑出动画结束；打开（见 .is-open）：必须立即
+       visible——否则打开首帧 computed 仍 hidden，rAF 里 focus() 金额框会被拒绝。 */
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, visibility 0s 200ms;
   }
 
   .desktop-quick-add.is-open {
@@ -1554,7 +1569,7 @@ body {
     visibility: visible !important;
     pointer-events: auto !important;
     transform: translateX(0) !important;
-    transition: none;
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, visibility 0s 0s;
   }
 
   .quick-add-close {
@@ -1697,8 +1712,10 @@ html.perf-lite .modal-overlay,
 html.perf-lite .bottom-sheet,
 html.perf-lite .desktop-modal,
 html.perf-lite .date-picker-popover,
+html.perf-lite .month-picker-popover,
 html.perf-lite .save-success-animation,
-html.perf-lite #save-success-toast {
+html.perf-lite #save-success-toast,
+html.perf-lite #coinflow-toast {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -1727,6 +1744,12 @@ html.perf-lite *::before,
 html.perf-lite *::after {
   animation-duration: 0.18s !important;
   transition-duration: 0.14s !important;
+}
+
+/* 精简模式下连「无限循环」的低耗动画也停掉，只保留静态警示光晕 */
+html.perf-lite .warning-pulse::after {
+  animation: none !important;
+  opacity: 0.5 !important;
 }
 
 /* 尊重系统「减少动态效果」设置 */
@@ -1857,6 +1880,7 @@ html.perf-lite *::after {
 }
 
 .category-manager-row:hover,
+.category-manager-row:focus-visible,
 .category-manager-row.active {
   border-color: rgba(255, 210, 31, 0.42) !important;
   background: rgba(255, 188, 45, 0.10) !important;
@@ -1883,7 +1907,7 @@ html.perf-lite *::after {
 }
 
 .category-manager-main small {
-  color: rgba(246, 247, 251, 0.50) !important;
+  color: rgba(246, 247, 251, 0.64) !important;
   font-size: 11px !important;
   font-weight: 680 !important;
 }
@@ -1967,6 +1991,7 @@ html.perf-lite *::after {
 }
 
 .month-display:hover,
+.month-display:focus-visible,
 .month-display.is-open {
   background: rgba(255, 255, 255, 0.08);
 }
@@ -2023,7 +2048,8 @@ html.perf-lite .month-picker-popover {
   transition: background 0.15s ease, color 0.15s ease;
 }
 
-.month-picker-cell:hover {
+.month-picker-cell:hover,
+.month-picker-cell:focus-visible {
   background: rgba(255, 255, 255, 0.12);
   color: #fff;
 }

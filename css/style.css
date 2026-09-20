@@ -18,7 +18,8 @@
   --primary-glow: rgba(255, 159, 30, 0.34);
   --text-main: #f6f7fb;
   --text-secondary: rgba(246, 247, 251, 0.66);
-  --text-muted: rgba(246, 247, 251, 0.42);
+  /* 0.58 透明度在深色卡片底上约 5:1 对比度，满足 WCAG AA 普通文本下限 */
+  --text-muted: rgba(246, 247, 251, 0.58);
   --color-success: #35c975;
   --color-warning: #ffbc4b;
   --color-danger: #ff5a52;
@@ -36,8 +37,6 @@
   --radius-lg: 18px;
   --radius-md: 12px;
   --radius-sm: 8px;
-  --safe-area-bottom: env(safe-area-inset-bottom, 0px);
-  --safe-area-top: env(safe-area-inset-top, 0px);
   --transition-fast: 150ms ease;
   --transition-smooth: 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -89,6 +88,16 @@ button {
   cursor: pointer;
 }
 
+/* 键盘焦点指示：上面的 button 重置清掉了 outline，这里统一补回（WCAG 2.4.7 Focus
+   Visible）。:focus-visible 只在键盘 Tab 导航时生效，鼠标点击不出框。 */
+button:focus-visible,
+[role="button"]:focus-visible,
+[role="option"]:focus-visible,
+[role="menuitem"]:focus-visible {
+  outline: 2px solid var(--glass-border-focus) !important;
+  outline-offset: 2px !important;
+}
+
 input,
 textarea,
 select {
@@ -102,106 +111,12 @@ select option {
   color: var(--text-main);
 }
 
-.svg-defs,
 .hidden-file-input {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
-}
-
-.app-shell {
-  width: 100%;
-  max-width: 480px;
-  min-height: 100vh;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface-0) !important;
-  box-shadow: 0 0 44px rgba(0, 0, 0, 0.72);
-  padding-bottom: calc(72px + var(--safe-area-bottom));
-}
-
-.page-wrapper {
-  flex: 1;
-  width: 100%;
-  position: relative;
-  overflow: hidden;
-  height: calc(100vh - 72px - var(--safe-area-bottom)) !important;
-}
-
-.page {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100% !important;
-  overflow-y: auto !important;
-  -webkit-overflow-scrolling: touch !important;
-  padding: calc(20px + var(--safe-area-top)) 20px 20px;
-  opacity: 0;
-  visibility: hidden;
-  transform: translateX(100%);
-  transition: transform 380ms cubic-bezier(0.16, 1, 0.3, 1), opacity 260ms ease, visibility 380ms;
-  will-change: transform, opacity;
-}
-
-.page.active {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-}
-
-.bottom-nav {
-  position: fixed;
-  left: 50%;
-  bottom: 0;
-  transform: translateX(-50%);
-  width: 100%;
-  max-width: 480px;
-  height: calc(68px + var(--safe-area-bottom));
-  padding-bottom: var(--safe-area-bottom);
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  background: rgba(10, 10, 15, 0.88) !important;
-  border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
-  backdrop-filter: blur(22px) saturate(135%) !important;
-  -webkit-backdrop-filter: blur(22px) saturate(135%) !important;
-}
-
-.nav-item {
-  height: 100%;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 650;
-  cursor: pointer;
-  transition: color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
-}
-
-.nav-item svg {
-  width: 24px;
-  height: 24px;
-  stroke: currentColor;
-  stroke-width: 2;
-  fill: none;
-  transition: transform var(--transition-fast), filter var(--transition-fast);
-}
-
-.nav-item.active {
-  color: var(--primary-gold) !important;
-}
-
-.nav-item.active svg {
-  stroke: url(#orange-gold-gradient);
-  filter: drop-shadow(0 0 7px var(--primary-glow));
 }
 
 /* 卡片背后是静态深色背景，backdrop-filter 的高斯模糊在这里只是白白消耗 GPU：
@@ -227,47 +142,6 @@ select option {
   border-color: rgba(255, 255, 255, 0.18) !important;
 }
 
-.app-topbar,
-.page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
-}
-
-.page-header h1 {
-  font-size: 28px;
-  line-height: 1.1;
-  font-weight: 800;
-  letter-spacing: 0;
-}
-
-.page-header p {
-  margin-top: 6px;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.brand-lockup {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.brand-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  box-shadow: 0 0 18px rgba(255, 138, 31, 0.28);
-}
-
-.brand-name {
-  font-size: 24px;
-  font-weight: 850;
-  color: var(--primary-gold);
-}
-
 .month-toolbar {
   display: flex;
   align-items: center;
@@ -290,7 +164,6 @@ select option {
 .icon-button,
 .btn-primary,
 .btn-secondary,
-.btn-accent,
 .text-button,
 .shortcut-tag,
 .date-field,
@@ -311,9 +184,11 @@ select option {
 }
 
 .icon-button:hover,
+.icon-button:focus-visible,
 .btn-secondary:hover,
-.btn-accent:hover,
+.btn-secondary:focus-visible,
 .shortcut-tag:hover,
+.shortcut-tag:focus-visible,
 .date-field:hover {
   background: var(--glass-bg-hover) !important;
   border-color: rgba(255, 255, 255, 0.18) !important;
@@ -322,19 +197,12 @@ select option {
 .icon-button:active,
 .btn-primary:active,
 .btn-secondary:active,
-.btn-accent:active,
-.shortcut-tag:active,
-.key-btn:active {
+.shortcut-tag:active {
   transform: scale(0.97);
 }
 
-.settings-button {
-  border-radius: 50%;
-}
-
 .btn-primary,
-.btn-secondary,
-.btn-accent {
+.btn-secondary {
   min-height: 42px;
   border-radius: 12px;
   padding: 0 16px;
@@ -359,12 +227,6 @@ select option {
   color: var(--text-main) !important;
 }
 
-.btn-accent {
-  background: rgba(255, 185, 35, 0.12) !important;
-  border: 1px solid rgba(255, 210, 31, 0.26) !important;
-  color: var(--primary-gold) !important;
-}
-
 .text-button {
   background: transparent !important;
   color: var(--primary-gold) !important;
@@ -372,13 +234,9 @@ select option {
   font-weight: 750;
 }
 
-.text-button:hover {
+.text-button:hover,
+.text-button:focus-visible {
   color: #ffe37a !important;
-}
-
-.dashboard-grid {
-  display: grid;
-  gap: 16px;
 }
 
 .card-eyebrow {
@@ -402,24 +260,10 @@ select option {
   color: var(--primary-orange);
 }
 
-.summary-meta,
 .progress-scale {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.summary-meta {
-  margin-top: 18px;
-}
-
-.summary-meta strong {
-  color: var(--text-main);
-}
-
-.progress-scale {
   margin-top: 8px;
   font-size: 11px;
   color: var(--text-muted);
@@ -524,14 +368,12 @@ select option {
   gap: 12px;
 }
 
-.budget-progress-item,
-.rank-item {
+.budget-progress-item {
   display: grid;
   gap: 7px;
 }
 
-.budget-progress-top,
-.rank-top {
+.budget-progress-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -540,7 +382,6 @@ select option {
 }
 
 .budget-progress-title,
-.rank-title,
 .tx-left {
   display: flex;
   align-items: center;
@@ -633,7 +474,6 @@ select option {
   white-space: nowrap;
 }
 
-.data-actions,
 .export-wrap {
   display: flex;
   align-items: center;
@@ -676,7 +516,8 @@ select option {
   font-weight: 700;
 }
 
-.dropdown-item:hover {
+.dropdown-item:hover,
+.dropdown-item:focus-visible {
   background: rgba(255, 187, 44, 0.12) !important;
   color: var(--primary-gold) !important;
 }
@@ -805,17 +646,7 @@ select option {
   color: var(--primary-gold);
 }
 
-.add-record-card {
-  display: grid;
-  gap: 16px;
-}
-
-.add-panel {
-  min-width: 0;
-}
-
-.section-label,
-.field-label {
+.section-label {
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 760;
@@ -842,50 +673,6 @@ select option {
   gap: 8px !important;
   font-size: 13px !important;
   font-weight: 760 !important;
-}
-
-.amount-panel {
-  min-height: 138px;
-  padding: 18px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.065), rgba(0, 0, 0, 0.14));
-}
-
-.amount-meta,
-.date-control-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 14px;
-}
-
-.amount-meta {
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.amount-display {
-  margin-top: 18px;
-  display: flex;
-  justify-content: flex-end;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.amount-display span {
-  color: var(--primary-gold);
-  font-size: 24px;
-  font-weight: 850;
-}
-
-.amount-display strong {
-  max-width: 100%;
-  color: var(--text-main);
-  font-size: clamp(40px, 5vw, 56px);
-  line-height: 1;
-  font-weight: 900;
-  overflow-wrap: anywhere;
 }
 
 .form-group {
@@ -1013,7 +800,8 @@ select option {
   font-weight: 760;
 }
 
-.date-picker-day:hover {
+.date-picker-day:hover,
+.date-picker-day:focus-visible {
   background: rgba(255, 255, 255, 0.095) !important;
 }
 
@@ -1033,26 +821,6 @@ select option {
 
 .date-picker-footer {
   margin-top: 12px;
-}
-
-.keyboard-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.key-btn {
-  min-height: 58px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.06) !important;
-  border: 1px solid var(--glass-border) !important;
-  color: var(--text-main);
-  font-size: 22px;
-  font-weight: 850;
-}
-
-.key-btn:hover {
-  background: rgba(255, 255, 255, 0.10) !important;
 }
 
 .save-record-button {
@@ -1107,12 +875,15 @@ select option {
   z-index: 1000;
   display: flex;
   justify-content: center;
-  align-items: flex-end;
+  align-items: center;
   padding: 20px;
   background: rgba(0, 0, 0, 0.62) !important;
   opacity: 0;
   visibility: hidden;
-  transition: opacity var(--transition-smooth), visibility var(--transition-smooth);
+  /* 关闭时 visibility 延迟到淡出结束再隐藏；打开时（见 .active）必须立即 visible——
+     若 visibility 走 260ms 过渡，打开首帧 computed 仍是 hidden，此时 focus() 会被
+     浏览器拒绝，弹窗的初始焦点永远落不进去（键盘用户 Tab 从背景开始）。 */
+  transition: opacity var(--transition-smooth), visibility 0s 260ms;
   /* 弹窗淡入时整屏 backdrop 模糊会逐帧重算，弱 GPU 上开关弹窗必卡一下；
      降低半径以在观感和流畅度之间取平衡。 */
   backdrop-filter: blur(6px) !important;
@@ -1122,6 +893,7 @@ select option {
 .modal-overlay.active {
   opacity: 1;
   visibility: visible;
+  transition: opacity var(--transition-smooth), visibility 0s 0s;
 }
 
 .bottom-sheet {
@@ -1129,7 +901,7 @@ select option {
   max-height: 86vh;
   overflow-y: auto;
   padding: 24px;
-  border-radius: 22px 22px 0 0;
+  border-radius: 22px;
   background: rgba(17, 19, 28, 0.98) !important;
   border: 1px solid var(--glass-border) !important;
   box-shadow: 0 -22px 58px rgba(0, 0, 0, 0.45);
@@ -1255,15 +1027,6 @@ select option {
   to { stroke-dashoffset: 0; }
 }
 
-.bg-food { background-color: rgba(255, 107, 107, 0.16) !important; color: var(--color-food) !important; }
-.bg-drinks { background-color: rgba(157, 92, 246, 0.16) !important; color: var(--color-drinks) !important; }
-.bg-transport { background-color: rgba(42, 168, 223, 0.16) !important; color: var(--color-transport) !important; }
-.bg-shopping { background-color: rgba(246, 169, 26, 0.16) !important; color: var(--color-shopping) !important; }
-.bg-entertainment { background-color: rgba(228, 72, 161, 0.16) !important; color: var(--color-entertainment) !important; }
-.bg-housing { background-color: rgba(37, 190, 133, 0.16) !important; color: var(--color-housing) !important; }
-.bg-social { background-color: rgba(33, 185, 197, 0.16) !important; color: var(--color-social) !important; }
-.bg-study { background-color: rgba(125, 99, 241, 0.16) !important; color: var(--color-study) !important; }
-
 /* 超预算警示光晕：box-shadow 逐帧动画会让整卡持续重绘（空闲时 GPU/CPU 常驻开销），
    改为预先画好光晕的伪元素、仅动画 opacity（纯合成器操作，几乎零成本）。 */
 .warning-pulse {
@@ -1281,17 +1044,8 @@ select option {
   animation: pulse-glow 1.5s infinite alternate;
 }
 
-.progress-bar.danger.pulse {
-  animation: pulse-bg 1.5s infinite alternate;
-}
-
 @keyframes pulse-glow {
   from { opacity: 0.3; }
-  to { opacity: 1; }
-}
-
-@keyframes pulse-bg {
-  from { opacity: 0.72; }
   to { opacity: 1; }
 }
 
@@ -1320,310 +1074,12 @@ select option {
   background: rgba(8, 10, 16, 0.72);
 }
 
-.pointer-events-none {
-  pointer-events: none !important;
-}
-
 @supports not (backdrop-filter: blur(20px)) {
   .surface-card,
   .glass-card,
-  .bottom-nav,
   .bottom-sheet,
   .date-picker-popover,
   .dropdown-menu {
     background: rgba(18, 20, 29, 0.98) !important;
-  }
-}
-
-@media (min-width: 900px) {
-  body {
-    align-items: center;
-    padding: 24px;
-  }
-
-  .app-shell {
-    width: min(1440px, calc(100vw - 48px));
-    max-width: 1440px;
-    height: min(900px, calc(100vh - 48px));
-    min-height: 700px;
-    display: grid;
-    grid-template-columns: 116px minmax(0, 1fr);
-    padding-bottom: 0;
-    overflow: hidden;
-    border-radius: 24px;
-    background:
-      linear-gradient(135deg, rgba(11, 12, 17, 0.99), rgba(24, 27, 37, 0.96)) !important;
-    border: 1px solid rgba(255, 255, 255, 0.11) !important;
-  }
-
-  .page-wrapper {
-    grid-column: 2;
-    height: 100% !important;
-  }
-
-  .page {
-    padding: 28px 30px;
-    overflow-y: auto !important;
-  }
-
-  .bottom-nav {
-    position: absolute !important;
-    inset: 0 auto 0 0;
-    transform: none !important;
-    width: 116px;
-    max-width: 116px;
-    height: 100%;
-    padding: 20px 10px;
-    flex-direction: column;
-    justify-content: flex-start;
-    gap: 10px;
-    border-top: 0 !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.09) !important;
-    background: rgba(8, 9, 14, 0.92) !important;
-  }
-
-  .nav-item {
-    width: 100%;
-    height: 88px;
-    flex: none;
-    border-radius: 16px;
-    border: 1px solid transparent;
-    font-size: 13px;
-  }
-
-  .nav-item:hover {
-    background: rgba(255, 255, 255, 0.055) !important;
-    border-color: rgba(255, 255, 255, 0.09) !important;
-  }
-
-  .nav-item.active {
-    background: rgba(255, 180, 35, 0.12) !important;
-    border-color: rgba(255, 210, 31, 0.42) !important;
-    box-shadow: inset 0 0 0 1px rgba(255, 160, 30, 0.09), 0 12px 28px rgba(0, 0, 0, 0.28);
-  }
-
-  .nav-item svg {
-    width: 28px;
-    height: 28px;
-  }
-
-  .dashboard-grid {
-    grid-template-columns: minmax(420px, 0.82fr) minmax(360px, 0.68fr);
-    grid-template-rows: 150px minmax(0, 1fr) minmax(0, 0.72fr);
-    grid-template-areas:
-      "summary summary"
-      "budget doughnut"
-      "recent doughnut";
-    height: auto;
-    min-height: 0;
-  }
-
-  #page-dashboard {
-    display: grid !important;
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 16px;
-    overflow: hidden !important;
-  }
-
-  #page-dashboard .app-topbar {
-    margin-bottom: 0;
-  }
-
-  .summary-card {
-    padding: 16px 20px;
-  }
-
-  .summary-amount {
-    font-size: 44px;
-    margin-top: 8px;
-  }
-
-  .summary-meta {
-    margin-top: 12px;
-  }
-
-  .summary-card { grid-area: summary; }
-  .budget-card { grid-area: budget; min-height: 0; overflow: hidden; }
-  .recent-card { grid-area: recent; min-height: 0; overflow: hidden; }
-  .doughnut-card { grid-area: doughnut; min-height: 0; }
-
-  .budget-progress-list,
-  .compact-list {
-    max-height: 100%;
-    overflow-y: auto;
-    padding-right: 4px;
-  }
-
-  .doughnut-layout {
-    grid-template-columns: minmax(230px, 0.92fr) minmax(190px, 0.72fr);
-    align-items: center;
-    height: calc(100% - 34px);
-  }
-
-  .doughnut-stage {
-    width: min(310px, 100%);
-  }
-
-  #page-transactions {
-    display: grid !important;
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
-    gap: 14px;
-    overflow: hidden !important;
-  }
-
-  #page-transactions .page-header,
-  #page-transactions .filter-card {
-    margin-bottom: 0;
-  }
-
-  #page-add {
-    display: grid !important;
-    grid-template-rows: auto minmax(0, 1fr);
-    overflow: hidden !important;
-  }
-
-  .add-record-card {
-    grid-template-columns: minmax(320px, 0.9fr) minmax(380px, 1.1fr);
-    grid-auto-rows: min-content;
-    align-content: start;
-    overflow-y: auto;
-  }
-
-  .add-record-card {
-    gap: 14px;
-    padding: 16px;
-  }
-
-  .add-category-grid {
-    gap: 8px;
-  }
-
-  .cat-select-btn {
-    min-height: 76px;
-  }
-
-  .amount-panel {
-    min-height: 120px;
-  }
-
-  .key-btn {
-    min-height: 48px;
-  }
-
-  #page-add .date-panel .date-picker-popover {
-    top: auto;
-    bottom: calc(100% + 8px);
-  }
-
-  .category-panel,
-  .note-panel,
-  .date-panel {
-    grid-column: 1;
-  }
-
-  .amount-panel {
-    grid-column: 2;
-    grid-row: 1;
-    align-self: stretch;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-  }
-
-  .keyboard-grid {
-    grid-column: 2;
-    grid-row: 2 / span 2;
-  }
-
-  .save-record-button {
-    grid-column: 2;
-  }
-
-  #page-statistics {
-    display: grid !important;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-auto-rows: min-content;
-    gap: 16px;
-    align-content: start;
-  }
-
-  #page-statistics .page-header {
-    grid-column: 1 / -1;
-    margin-bottom: 0;
-  }
-
-  .trend-card {
-    grid-column: 1 / -1;
-  }
-
-  .chart-stage-wide {
-    height: 250px;
-  }
-
-  .rank-card {
-    grid-column: 1 / -1;
-  }
-
-  .modal-overlay {
-    align-items: center !important;
-  }
-
-  .bottom-sheet {
-    border-radius: 22px;
-  }
-
-  .budget-input-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 899px) {
-  body {
-    overflow: hidden;
-  }
-
-  .page-header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .data-actions {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .doughnut-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .chart-legend-list {
-    grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
-  }
-
-  .month-summary-bar {
-    position: sticky;
-    bottom: 0;
-    flex-direction: column;
-    align-items: flex-start;
-    padding: 12px 16px;
-  }
-
-  .date-control-row {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .date-picker-anchor {
-    width: 100%;
-  }
-
-  .date-picker-popover {
-    left: 0;
-    right: auto;
-  }
-
-  .budget-form-grid,
-  .budget-input-grid {
-    grid-template-columns: 1fr;
   }
 }

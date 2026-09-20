@@ -102,6 +102,7 @@
       btn.className = 'cat-select-btn';
       btn.type = 'button';
       btn.dataset.category = key;
+      btn.setAttribute('aria-pressed', key === selectedCategory ? 'true' : 'false');
       btn.innerHTML = `
         ${window.CoinFlowCategories.iconHtml(cat)}
         <span>${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
@@ -114,7 +115,9 @@
   async function selectCategory(key) {
     selectedCategory = key;
     catGrid.querySelectorAll('.cat-select-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.category === key);
+      const isActive = btn.dataset.category === key;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     });
     await updateCategoryBudgetStatus(key);
     loadShortcutNotes(key);
@@ -145,6 +148,7 @@
         budgetStatusText.style.color = 'var(--color-success)';
       }
     } catch (error) {
+      console.warn('预算状态读取失败:', error);
       budgetStatusText.textContent = '';
     }
   }
@@ -247,7 +251,9 @@
       });
 
       window.CoinFlowUtils.triggerHaptic('success');
-      window.CoinFlowUtils.showToast('记账成功', 'success');
+      // 双通道差异化：居中打勾=视觉确认，toast 带金额详情（同时是读屏播报渠道）
+      const savedCat = window.CoinFlowCategories.getCategory(selectedCategory);
+      window.CoinFlowUtils.showToast(`记账成功：${savedCat.name} ¥${normalizedAmount}`, 'success');
       showSuccess();
       reset({ keepCategory: true });
       window.CoinFlowUtils.events.emit('dataChanged');

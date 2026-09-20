@@ -57,6 +57,7 @@
 
     } catch (err) {
       console.error('统计分析渲染失败:', err);
+      window.CoinFlowUtils.showToast('账本数据加载失败，请重试或重启应用', 'error');
     }
   }
 
@@ -65,12 +66,14 @@
    */
   function renderHeatmap(year, month, dailySpent) {
     heatmapContainer.innerHTML = '';
+    heatmapDetailText.setAttribute('aria-live', 'polite');
     heatmapDetailText.textContent = '点击上方日期查看当天明细';
 
-    // 1. 渲染星期表头 (周一至周日)
+    // 1. 渲染星期表头 (周一至周日)；格子自带完整日期 aria-label，表头仅作视觉对齐
     const weekDays = ['一', '二', '三', '四', '五', '六', '日'];
     weekDays.forEach(day => {
       const header = document.createElement('div');
+      header.setAttribute('aria-hidden', 'true');
       header.style.cssText = `
         text-align: center;
         font-size: 10px;
@@ -95,11 +98,13 @@
       heatmapContainer.appendChild(empty);
     }
 
-    // 填充日期格子
+    // 填充日期格子（button 保证键盘可达：Enter/Space 选中，Tab 可遍历）
     const daysInMonth = dailySpent.length;
     for (let day = 1; day <= daysInMonth; day++) {
       const spent = dailySpent[day - 1];
-      const cell = document.createElement('div');
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = 'heatmap-cell';
       cell.style.cssText = `
         aspect-ratio: 1;
         border-radius: 6px;
@@ -107,13 +112,19 @@
         align-items: center;
         justify-content: center;
         font-size: 9px;
-        color: rgba(255,255,255,0.5);
+        font-family: inherit;
+        padding: 0;
+        color: rgba(255,255,255,0.78);
         cursor: pointer;
         transition: var(--transition-smooth);
         font-weight: 600;
         border: 1px solid transparent;
       `;
       cell.textContent = day;
+      cell.setAttribute('aria-pressed', 'false');
+      cell.setAttribute('aria-label', spent > 0
+        ? `${month}月${day}日，消费 ¥${spent.toFixed(2)}`
+        : `${month}月${day}日，无消费`);
 
       // 根据金额阶梯配置背景色与发光 (半透明磨砂渐变风格)
       if (spent === 0) {
@@ -139,12 +150,14 @@
       // 绑定点击详情
       cell.onclick = () => {
         window.CoinFlowUtils.triggerHaptic('light');
-        
+
         // 突出选中态
-        document.querySelectorAll('#calendar-heatmap-container div').forEach(c => {
+        heatmapContainer.querySelectorAll('.heatmap-cell').forEach(c => {
           c.classList.remove('heatmap-selected');
+          c.setAttribute('aria-pressed', 'false');
         });
         cell.classList.add('heatmap-selected');
+        cell.setAttribute('aria-pressed', 'true');
         
         // 显示文本
         const formattedMonth = String(month).padStart(2, '0');
@@ -180,7 +193,8 @@
         y--;
       }
       months.push({ year: y, month: m });
-      labels.push(`${m}月`);
+      // 跨年窗口给往年月份补上年份，否则 12月→1月 没有年份区分。
+      labels.push(y === currentYear ? `${m}月` : `${y}年${m}月`);
     }
 
     // 批量拉取 IndexedDB 月度统计数据，避免切页时串行等待造成卡顿
@@ -235,7 +249,7 @@
         <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
           <div style="display:flex; align-items:center; gap:6px;">
             <span style="font-weight:700; color:var(--primary-gold); width:15px;">#${index + 1}</span>
-            <span>${item.emoji} ${window.CoinFlowUtils.escapeHtml(item.name)}</span>
+            <span>${window.CoinFlowUtils.escapeHtml(item.emoji)} ${window.CoinFlowUtils.escapeHtml(item.name)}</span>
             <span style="color:var(--text-muted); font-size:10px;">${ratio}%</span>
           </div>
           <span style="font-weight:600; color:#fff;">¥${item.spent.toFixed(2)}</span>

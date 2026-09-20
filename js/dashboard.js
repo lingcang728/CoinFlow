@@ -71,10 +71,13 @@
       btn.dataset.category = filter.key;
       btn.textContent = filter.label;
       btn.classList.toggle('active', filter.key === activeLedgerFilter);
+      btn.setAttribute('aria-pressed', filter.key === activeLedgerFilter ? 'true' : 'false');
       btn.addEventListener('click', () => {
         activeLedgerFilter = filter.key;
         ledgerFilterRow.querySelectorAll('button').forEach((item) => {
-          item.classList.toggle('active', item.dataset.category === activeLedgerFilter);
+          const isActive = item.dataset.category === activeLedgerFilter;
+          item.classList.toggle('active', isActive);
+          item.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         });
         render();
       });
@@ -85,6 +88,10 @@
   function animateAmount(element, end, duration = 420) {
     if (!element) return;
 
+    if (window.CoinFlowPerf && window.CoinFlowPerf.prefersReducedMotion()) {
+      element.textContent = window.CoinFlowUtils.formatAmount(end);
+      return;
+    }
     const prevVal = parseFloat(element.textContent.replace('¥', '').replace(/,/g, '')) || 0;
     // 数值没变就不重跑滚动动画：普通刷新（记账后/切页）时大部分数字是不变的，
     // 全卡片一起重滚会显得画面一直在晃。
@@ -118,6 +125,10 @@
   function animatePercent(element, end, duration = 360) {
     if (!element) return;
 
+    if (window.CoinFlowPerf && window.CoinFlowPerf.prefersReducedMotion()) {
+      element.textContent = `${Math.round(end)}%`;
+      return;
+    }
     const prevVal = parseFloat(element.textContent.replace('%', '')) || 0;
     if (Math.round(end) === Math.round(prevVal)) {
       element.textContent = `${Math.round(end)}%`;
@@ -197,6 +208,8 @@
       renderLedger(stats, dailyAverage);
     } catch (err) {
       console.error('渲染首页看板失败:', err);
+      // 账本读取失败时给用户可见提示，而不是静默留下一个空看板。
+      window.CoinFlowUtils.showToast('账本数据加载失败，请重试或重启应用', 'error');
     }
   }
 
@@ -257,9 +270,12 @@
       const spent = stats.categorySpent[key] || 0;
       const budget = stats.categoryBudgets[key] || 0;
       if (cat.deleted && spent <= 0) return;
-      const percent = budget > 0 ? (spent / budget) * 100 : (spent > 0 ? 100 : 0);
-      const colorClass = percent > 100 ? 'danger' : percent > 85 ? 'warning' : 'success';
-      const overText = percent > 100 ? `<small style="color:var(--color-danger);">超 ¥${(spent - budget).toFixed(0)}</small>` : '';
+      // 未设预算的分类不亮满格警告条：percent 恒 0，右侧标注「未设预算」。
+      const hasBudget = budget > 0;
+      const percent = hasBudget ? (spent / budget) * 100 : 0;
+      const colorClass = !hasBudget ? 'success' : percent > 100 ? 'danger' : percent > 85 ? 'warning' : 'success';
+      const overText = hasBudget && percent > 100 ? `<small style="color:var(--color-danger);">超 ¥${(spent - budget).toFixed(0)}</small>` : '';
+      const budgetText = hasBudget ? `/ ¥${budget.toFixed(0)}` : '未设预算';
 
       const div = document.createElement('div');
       div.className = 'budget-progress-item';
@@ -272,7 +288,7 @@
           </div>
           <div class="budget-progress-value">
             <span>¥${spent.toFixed(0)}</span>
-            <small>/ ¥${budget.toFixed(0)}</small>
+            <small>${budgetText}</small>
           </div>
         </div>
         <div class="progress-bar-container">
@@ -304,7 +320,16 @@
       const label = window.CoinFlowUtils.escapeHtml(tx.note || cat.name);
       const div = document.createElement('div');
       div.className = 'tx-row';
+      div.setAttribute('role', 'button');
+      div.setAttribute('tabindex', '0');
+      div.setAttribute('aria-label', `查看明细：${label} ¥${tx.amount.toFixed(2)}`);
       div.addEventListener('click', () => window.navigateToPage('transactions'));
+      div.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          window.navigateToPage('transactions');
+        }
+      });
       div.innerHTML = `
         <div class="tx-left">
           ${window.CoinFlowCategories.iconHtml(cat)}
@@ -384,6 +409,9 @@
       const labelText = window.CoinFlowUtils.escapeHtml(tx.note || cat.name);
       const row = document.createElement('div');
       row.className = 'ledger-row';
+      row.setAttribute('role', 'button');
+      row.setAttribute('tabindex', '0');
+      row.setAttribute('aria-label', `查看明细：${labelText} ¥${tx.amount.toFixed(2)}`);
       row.innerHTML = `
         <div class="ledger-left">
           ${window.CoinFlowCategories.iconHtml(cat)}
@@ -395,6 +423,12 @@
         <div class="ledger-amount">-¥${tx.amount.toFixed(2)}</div>
       `;
       row.addEventListener('click', () => window.navigateToPage('transactions'));
+      row.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          window.navigateToPage('transactions');
+        }
+      });
       group.appendChild(row);
     });
 
@@ -420,9 +454,14 @@
         seen.add(key);
       }
     });
+    // 预算表里的陈旧 key（分类被 DB 层硬删/手工改过文件）只保留还能解析到
+    // 真实分类的，否则看板会渲染出以 key 为名的幽灵行。
+    const knownKeys = new Set(
+      window.CoinFlowCategories.getCategoryEntries({ includeDeleted: true }).map(([key]) => key)
+    );
     Object.keys(stats.categoryBudgets || {}).forEach(key => {
       const category = window.CoinFlowCategories.getCategory(key);
-      if (!seen.has(key) && !category.deleted) {
+      if (!seen.has(key) && knownKeys.has(key) && !category.deleted) {
         entries.push([key, category]);
         seen.add(key);
       }

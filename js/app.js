@@ -90,7 +90,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function setActiveNav(targetPageId) {
     document.querySelectorAll('.sidebar-nav-item[data-target]').forEach((item) => {
-      item.classList.toggle('active', item.dataset.target === targetPageId);
+      const isActive = item.dataset.target === targetPageId;
+      item.classList.toggle('active', isActive);
+      if (isActive) {
+        item.setAttribute('aria-current', 'page');
+      } else {
+        item.removeAttribute('aria-current');
+      }
     });
   }
 
@@ -177,6 +183,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     monthPickerEl = document.createElement('div');
     monthPickerEl.className = 'month-picker-popover';
     monthPickerEl.hidden = true;
+    monthPickerEl.setAttribute('role', 'dialog');
+    monthPickerEl.setAttribute('aria-label', '选择年月');
     monthPickerEl.innerHTML = `
       <div class="month-picker-header">
         <button type="button" class="icon-button month-picker-year-nav" data-year-step="-1" aria-label="上一年">‹</button>
@@ -218,8 +226,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     monthPickerEl.querySelector('.month-picker-year').textContent = `${monthPickerYear}年`;
     monthPickerEl.querySelectorAll('.month-picker-cell').forEach((btn) => {
       const m = Number(btn.dataset.month);
-      btn.classList.toggle('selected',
-        monthPickerYear === window.CoinFlowState.currentYear && m === window.CoinFlowState.currentMonth);
+      const isSelected = monthPickerYear === window.CoinFlowState.currentYear && m === window.CoinFlowState.currentMonth;
+      btn.classList.toggle('selected', isSelected);
+      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
       btn.classList.toggle('is-now',
         monthPickerYear === now.getFullYear() && m === now.getMonth() + 1);
     });
@@ -231,14 +240,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     monthPickerYear = window.CoinFlowState.currentYear;
     el.hidden = false;
     renderMonthPicker();
-    if (monthDisplay) monthDisplay.classList.add('is-open');
+    if (monthDisplay) {
+      monthDisplay.classList.add('is-open');
+      monthDisplay.setAttribute('aria-expanded', 'true');
+    }
   }
 
   function closeMonthPicker() {
+    const hadInnerFocus = Boolean(monthPickerEl && !monthPickerEl.hidden && monthPickerEl.contains(document.activeElement));
     if (monthPickerEl && !monthPickerEl.hidden) {
       monthPickerEl.hidden = true;
     }
-    if (monthDisplay) monthDisplay.classList.remove('is-open');
+    if (monthDisplay) {
+      monthDisplay.classList.remove('is-open');
+      monthDisplay.setAttribute('aria-expanded', 'false');
+      // 焦点若随弹层隐藏丢失，还原到月份触发器
+      if (hadInnerFocus) {
+        monthDisplay.focus({ preventScroll: true });
+      }
+    }
   }
 
   function toggleMonthPicker() {
@@ -249,7 +269,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  let quickAddTrigger = null;
+
   function openQuickAddPanel() {
+    // 记录触发源，关闭时把焦点还给它而不是丢回 body
+    if (!quickAddPanel || !quickAddPanel.classList.contains('is-open')) {
+      quickAddTrigger = document.activeElement;
+    }
     document.body.classList.add('quick-add-open');
     if (quickAddPanel) {
       quickAddPanel.classList.add('is-open');
@@ -262,15 +288,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function closeQuickAddPanel() {
-    if (quickAddPanel && quickAddPanel.contains(document.activeElement)) {
-      document.activeElement.blur();
-    }
+    const active = document.activeElement;
+    const focusWasInside = Boolean(quickAddPanel && quickAddPanel.contains(active));
     document.body.classList.remove('quick-add-open');
     if (quickAddPanel) {
       quickAddPanel.classList.remove('is-open');
     }
     if (quickAddBackdrop) {
       quickAddBackdrop.classList.remove('is-open');
+    }
+    const target = quickAddTrigger;
+    quickAddTrigger = null;
+    if (focusWasInside || active === document.body) {
+      if (target && typeof target.focus === 'function' && target.isConnected) {
+        target.focus({ preventScroll: true });
+      } else if (focusWasInside && active && typeof active.blur === 'function') {
+        active.blur();
+      }
     }
   }
 
@@ -344,6 +378,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (monthDisplay) {
       monthDisplay.setAttribute('role', 'button');
       monthDisplay.setAttribute('tabindex', '0');
+      monthDisplay.setAttribute('aria-haspopup', 'dialog');
+      monthDisplay.setAttribute('aria-expanded', 'false');
       monthDisplay.title = '点击选择年月';
       monthDisplay.addEventListener('click', (event) => {
         event.stopPropagation();

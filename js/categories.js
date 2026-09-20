@@ -192,6 +192,33 @@
     return hash >>> 0;
   }
 
+  // 按 grapheme cluster 截断 emoji：ZWJ 组合（👨‍💻、🏳️‍🌈 等）按 UTF-16 码元
+  // 截断会切成半个图标或孤立 surrogate，落库后所有渲染位置都是碎图标。
+  const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter('zh-CN', { granularity: 'grapheme' })
+    : null;
+
+  function truncateGraphemes(value, maxClusters = 4) {
+    const text = String(value || '');
+    if (!text) return '';
+    if (graphemeSegmenter) {
+      const parts = [];
+      for (const segment of graphemeSegmenter.segment(text)) {
+        parts.push(segment.segment);
+        if (parts.length >= maxClusters) break;
+      }
+      return parts.join('');
+    }
+    return [...text].slice(0, maxClusters).join('');
+  }
+
+  function normalizeEmoji(value, fallback = '🏷️') {
+    const clean = String(value || '')
+      .replace(/[\u0000-\u001F\u007F]/g, '')
+      .replace(/\s+/g, '');
+    return truncateGraphemes(clean, 4) || fallback;
+  }
+
   function escapeHtml(value) {
     if (window.CoinFlowUtils && typeof window.CoinFlowUtils.escapeHtml === 'function') {
       return window.CoinFlowUtils.escapeHtml(value);
@@ -258,7 +285,7 @@
     return {
       key: String((category && category.key) || buildUniqueCustomKey(category && category.name || '分类')),
       name: normalizeName(category && category.name) || '未知分类',
-      emoji: normalizeName((category && category.emoji) || matched.emoji).slice(0, 4) || matched.emoji,
+      emoji: normalizeEmoji((category && category.emoji) || matched.emoji, matched.emoji),
       color: normalizeColor(category && category.color, matched.color),
       hidden: false,
       deleted,
@@ -284,18 +311,6 @@
     categoryList.forEach(cat => {
       categoryMap[cat.key] = { ...cat };
     });
-
-    if (window.CoinFlowUtils && window.CoinFlowUtils.CATEGORIES) {
-      const target = window.CoinFlowUtils.CATEGORIES;
-      Object.keys(target).forEach(key => delete target[key]);
-      categoryList.forEach(cat => {
-        if (isCategoryDeleted(cat)) return;
-        target[cat.key] = {
-          ...cat,
-          class: DEFAULT_ORDER.has(cat.key) ? cat.key : 'custom'
-        };
-      });
-    }
   }
 
   async function init(options = {}) {
@@ -328,7 +343,14 @@
       return categoryList;
     })();
 
-    return initPromise;
+    try {
+      return await initPromise;
+    } catch (error) {
+      // 初始化失败必须允许重试：与 db.js getLedgerData 的 ledgerPromise 重置策略一致，
+      // 否则一次瞬时失败会让分类子系统在整个会话内永远瘫痪。
+      initPromise = null;
+      throw error;
+    }
   }
 
   async function backfillMissingDefaults(categories) {
@@ -474,7 +496,7 @@
     return {
       key,
       name: normalized,
-      emoji: normalizeName(overrides.emoji || matched.emoji).slice(0, 4) || matched.emoji,
+      emoji: normalizeEmoji(overrides.emoji || matched.emoji, matched.emoji),
       color: normalizeColor(overrides.color, matched.color),
       hidden: false,
       deleted: false,
@@ -485,11 +507,20 @@
     };
   }
 
+  // 分类名解析失败时的兜底：取第一个仍可见的分类，而不是硬编码 'shopping'
+  // （内置分类可能已被删除，落到已删分类上的记录只在「全部」筛选下可见）。
+  function firstVisibleCategoryKey() {
+    const visible = categoryList.find(cat => !isCategoryDeleted(cat));
+    if (visible) return visible.key;
+    return categoryList.length > 0 ? categoryList[0].key : 'food';
+  }
+
   async function ensureCategoryForName(name) {
     await init();
     const normalized = normalizeName(name);
     if (!normalized) {
-      return { key: 'shopping', category: getCategory('shopping'), created: false };
+      const fallbackKey = firstVisibleCategoryKey();
+      return { key: fallbackKey, category: getCategory(fallbackKey), created: false };
     }
 
     const existingKey = findKeyByName(normalized);
@@ -509,14 +540,33 @@
     return { key: category.key, category: { ...category }, created: true };
   }
 
-  async function ensureCategoryMap(names) {
-    await init();
+  // 导入分类名的宽松归并：外部账单的「餐饮美食」「奶茶」这类写法
+  // 若包含某个内置分类名/别名（或被其包含），直接归并到内置 key，
+  // 避免每次导入都膨胀出一批同义自定义分类。
+  function findBuiltInKeyLoose(name) {
+    const compact = compactMatchText(name);
+    if (!compact || compact.length < 2) return '';
+    for (const cat of DEFAULT_CATEGORIES) {
+      const category = categoryMap[cat.key];
+      if (!category || isCategoryDeleted(category)) continue;
+      const candidates = [cat.name].concat(BUILT_IN_ALIASES[cat.key] || []);
+      const hit = candidates.some(alias => {
+        const target = compactMatchText(alias);
+        return target.length >= 2 && (compact.includes(target) || target.includes(compact));
+      });
+      if (hit) return cat.key;
+    }
+    return '';
+  }
+
+  // 纯内存的分类规划：算出每个分类名应映射到的 key、需要新建/恢复的分类记录，
+  // 不落盘不 hydrate——由调用方在账本写入成功后再 applyCategoryPlan。
+  function planCategoryMap(names) {
     const keysByName = {};
     const createdCategories = [];
     const restoredCategories = [];
     const pendingKeys = new Set();
     const pendingByComparable = new Map();
-    const restoredByKey = new Map();
 
     names.forEach(name => {
       const normalized = normalizeName(name);
@@ -541,7 +591,6 @@
           deletedAt: null,
           updatedAt: Date.now()
         };
-        restoredByKey.set(deletedKey, restored);
         restoredCategories.push(restored);
         pendingByComparable.set(comparable, restored);
         keysByName[normalized] = restored.key;
@@ -553,6 +602,12 @@
         return;
       }
 
+      const builtInKey = findBuiltInKeyLoose(normalized);
+      if (builtInKey) {
+        keysByName[normalized] = builtInKey;
+        return;
+      }
+
       const category = buildCustomCategory(normalized, pendingKeys);
       pendingKeys.add(category.key);
       pendingByComparable.set(comparable, category);
@@ -560,15 +615,28 @@
       keysByName[normalized] = category.key;
     });
 
-    if (createdCategories.length > 0 || restoredCategories.length > 0) {
-      await window.CoinFlowDB.saveCategories(restoredCategories.concat(createdCategories));
-      const nextList = categoryList
-        .map(cat => restoredByKey.get(cat.key) || cat)
-        .concat(createdCategories);
-      hydrate(nextList);
-    }
-
     return { keysByName, createdCategories, restoredCategories };
+  }
+
+  // 把已落库的规划结果同步进内存分类表
+  function applyCategoryPlan(plan) {
+    if (!plan || (plan.createdCategories.length === 0 && plan.restoredCategories.length === 0)) return;
+    const restoredByKey = new Map(plan.restoredCategories.map(cat => [cat.key, cat]));
+    hydrate(
+      categoryList
+        .map(cat => restoredByKey.get(cat.key) || cat)
+        .concat(plan.createdCategories)
+    );
+  }
+
+  async function ensureCategoryMap(names) {
+    await init();
+    const plan = planCategoryMap(names);
+    if (plan.createdCategories.length > 0 || plan.restoredCategories.length > 0) {
+      await window.CoinFlowDB.saveCategories(plan.restoredCategories.concat(plan.createdCategories));
+      applyCategoryPlan(plan);
+    }
+    return plan;
   }
 
   async function createCategory(input) {
@@ -592,7 +660,7 @@
     return { ...category };
   }
 
-  async function updateCategory(key, updates) {
+  async function updateCategory(key, updates, saveOptions) {
     await init();
     const current = categoryMap[key];
     if (!current) throw new Error('分类不存在');
@@ -605,7 +673,7 @@
     const next = {
       ...current,
       name: nextName,
-      emoji: normalizeName(updates.emoji || current.emoji).slice(0, 4) || current.emoji,
+      emoji: normalizeEmoji(updates.emoji || current.emoji, current.emoji),
       color: normalizeColor(updates.color || current.color, current.color),
       hidden: false,
       deleted: updates.deleted === undefined ? isCategoryDeleted(current) : Boolean(updates.deleted),
@@ -614,7 +682,7 @@
       updatedAt: Date.now()
     };
 
-    await window.CoinFlowDB.saveCategory(next);
+    await window.CoinFlowDB.saveCategory(next, saveOptions);
     hydrate(categoryList.map(cat => cat.key === key ? next : cat));
     return { ...next };
   }
@@ -632,10 +700,8 @@
     if (visibleCount <= 1) {
       throw new Error('至少保留一个可用分类');
     }
-    const next = await updateCategory(key, { deleted: true });
-    if (window.CoinFlowDB.removeCategoryBudget) {
-      await window.CoinFlowDB.removeCategoryBudget(key);
-    }
+    // 软删除与摘除分类预算合并为一次账本写入，避免中途失败留下孤儿 budget key。
+    const next = await updateCategory(key, { deleted: true }, { removeBudgetKey: key });
     return { action: 'deleted', category: next, usedCount };
   }
 
@@ -669,8 +735,11 @@
     isCategoryDeleted,
     matchIcon,
     normalizeName,
+    normalizeEmoji,
     ensureCategoryForName,
     ensureCategoryMap,
+    planCategoryMap,
+    applyCategoryPlan,
     createCategory,
     updateCategory,
     deleteCategory,

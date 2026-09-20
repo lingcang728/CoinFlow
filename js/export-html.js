@@ -11,10 +11,16 @@
       const budgetConfig = await window.CoinFlowDB.getBudgetConfig();
       const transactions = stats.transactions;
       const reportCategoryEntries = getReportCategoryEntries(stats);
-      
+
       const formattedMonth = String(month).padStart(2, '0');
       const reportTitle = `${year}年${formattedMonth}月 记账月度报告`;
       const generationTime = new Date().toLocaleString('zh-CN');
+
+      // 分类颜色来自账本数据，写进 style/<style> 前先校验形态，防止脏数据注入 CSS
+      const safeCssColor = (value) => {
+        const text = String(value || '').trim();
+        return /^#[0-9a-fA-F]{3,8}$/.test(text) || /^rgba?\([\d\s.,%]+\)$/.test(text) ? text : '#F59E0B';
+      };
 
       // 1. 计算分类饼图的 conic-gradient
       let conicParts = [];
@@ -24,7 +30,7 @@
         if (spent > 0 && stats.totalSpent > 0) {
           const percent = spent / stats.totalSpent;
           const nextDeg = currentDeg + percent * 360;
-          conicParts.push(`${cat.color} ${currentDeg.toFixed(1)}deg ${nextDeg.toFixed(1)}deg`);
+          conicParts.push(`${safeCssColor(cat.color)} ${currentDeg.toFixed(1)}deg ${nextDeg.toFixed(1)}deg`);
           currentDeg = nextDeg;
         }
       });
@@ -41,8 +47,8 @@
         if (spent > 0) {
           legendHtml += `
             <div class="legend-item">
-              <span class="legend-dot" style="background-color: ${cat.color};"></span>
-              <span class="legend-label">${cat.emoji} ${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
+              <span class="legend-dot" style="background-color: ${safeCssColor(cat.color)};"></span>
+              <span class="legend-label">${window.CoinFlowUtils.escapeHtml(cat.emoji)} ${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
               <span class="legend-value">¥${spent.toFixed(2)} (${percent}%)</span>
             </div>
           `;
@@ -69,7 +75,7 @@
         progressBarsHtml += `
           <div class="progress-item">
             <div class="progress-info">
-              <span class="progress-label">${cat.emoji} ${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
+              <span class="progress-label">${window.CoinFlowUtils.escapeHtml(cat.emoji)} ${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
               <span class="progress-values">¥${spent.toFixed(2)} / ¥${budget.toFixed(2)} (${percent}%)</span>
             </div>
             <div class="progress-bar-container">
@@ -126,7 +132,7 @@
           txRowsHtml += `
             <div class="tx-item">
               <div class="tx-left">
-                <span class="tx-emoji" style="${window.CoinFlowCategories.getIconStyle(cat)}">${cat.emoji}</span>
+                <span class="tx-emoji" style="${window.CoinFlowCategories.getIconStyle(cat)}">${window.CoinFlowUtils.escapeHtml(cat.emoji)}</span>
                 <span class="tx-note">${window.CoinFlowUtils.escapeHtml(tx.note || cat.name)}</span>
               </div>
               <div class="tx-amount">-¥${tx.amount.toFixed(2)}</div>
