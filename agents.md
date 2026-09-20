@@ -37,6 +37,7 @@
      2. `CoinFlow-Setup-<version>.exe`（安装包）
      3. `CoinFlow-Setup-<version>.exe.blockmap`（增量更新差分）
      `electron-builder` 的 GitHub provider 默认生成 draft Release；draft 对外不可见，必须人工确认后发布为正式 Release。已安装的 1.1.x 存量客户端若仍指向旧 COS 更新源，无法自动迁移到 GitHub；1.1.6 需手动重装一次，之后才走 GitHub 自动更新。
+   - 🔐 **发布前核对资产哈希**：应用未做代码签名，electron-updater 只校验 `latest.yml` 内的 SHA512，而清单与安装包同源托管——完整性校验不构成独立信任根。把 draft 发布为正式版前，必须将 `postbuild`/`postrelease` 脚本输出的 `COINFLOW_RELEASE_SHA256` 三行哈希与 GitHub Release 上的资产逐一比对一致才可发布。`GH_TOKEN` 用最小权限 PAT（仅 `public_repo`），用完即删。
 
 ---
 

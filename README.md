@@ -32,6 +32,10 @@ CoinFlow 是一款 **Windows 桌面记账软件**：打开就能记账，所有�
 - 卸载重装、升级新版本 → **账本原地保留**；
 - 想备份，直接复制这个文件夹即可；文件用记事本就能打开检查。
 
+> 隐私提示：账本是**未加密的明文 JSON**——同一 Windows 账户下的其他程序也能读到它，请勿把账本目录分享给他人。
+> 如果 Windows「文档」文件夹被 OneDrive 接管同步（已知文件夹移动），账本和自动备份会随之**上传到云端**；应用检测到这种情况会在启动时提示。介意云端同步的用户，建议在 OneDrive 设置中关闭「文档」文件夹的备份。
+> 卸载软件**不会**删除账本（这是有意设计，防误删丢数据），也不会清理 `%APPDATA%\CoinFlow` 缓存目录；彻底清理请手动删除 `文档\CoinFlow` 与该缓存目录。
+
 软件本身还有四层自动保护：
 
 1. 每次保存前先写临时文件校验，再原子替换，主文件永远不会写坏一半；
@@ -99,5 +103,8 @@ $env:COINFLOW_LEDGER_DIR = 'D:\temp\coinflow-test'; npm run dev
    - `CoinFlow-Setup-<版本号>.exe.blockmap`
 
    可以手动上传，也可以设置 `GH_TOKEN` 后用 `npm run release:desktop` 自动创建 draft Release——注意 draft 需要人工点击发布后用户才能收到更新。
+
+4. **发布前核对资产哈希**：安装包未做代码签名，客户端只校验 `latest.yml` 内的 SHA512，而清单与安装包同位托管在同一个 Release。因此把 draft 发布为正式版之前，必须人工比对打包时 `postbuild`/`postrelease` 脚本输出的 `COINFLOW_RELEASE_SHA256` 三行哈希与 Release 资产逐一一致（在 Release 页面对各资产 `Get-FileHash`/certutil 复核），不一致绝不发布。
+5. `GH_TOKEN` 使用最小权限 PAT（仅 `public_repo` scope），发布完成后即删除，不写入任何文件或仓库。
 
 更多维护规范（提交流程、版本历史）见 [agents.md](agents.md)。
