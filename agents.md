@@ -24,7 +24,7 @@
    - 所有弹窗与确认均使用应用内模态框（禁止 `window.alert` / `window.confirm`）。
 
 4. **数据安全与发版流程**：
-   - **权威账本**：`Documents\CoinFlow\Ledger\coinflow-ledger.json`（原子写入 + `.bak` + 14 天每日快照 + `pre-shrink` 防误删快照 + 损坏隔离）。禁止把账本放进程序安装目录。
+   - **权威账本**：`Documents\CoinFlow\Ledger\coinflow-ledger.json`（原子写入 + `.bak` + 14 天每日快照 + `pre-shrink` 防误删快照 + 损坏隔离）。文档账本缺失或为空时，自动改用 `%USERPROFILE%\CoinFlow\Ledger` 等旧位置里更完整的账本；已有记录的账本不被覆盖。禁止把账本放进程序安装目录。
    - **发版门禁**：发版前必须递增 `package.json` 版本号（只增不退），依次通过 `npm test`、`npm run smoke:desktop`（Windows 桌面环境）与 `npm run build:desktop`。
    - **GitHub Releases 资产**：每次正式发布须包含 `latest.yml`、`CoinFlow-Setup-<version>.exe`、`CoinFlow-Setup-<version>.exe.blockmap`，发布前核对 `COINFLOW_RELEASE_SHA256` 一致后再将 draft 转为正式版；`GH_TOKEN` 仅用最小权限且用完即删。
 

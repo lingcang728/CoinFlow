@@ -6,6 +6,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { autoUpdater } = require('electron-updater');
 const LedgerCore = require('../js/ledger-core.js');
+const { migrateLegacyLedger } = require('./ledger-migrate');
 
 const APP_SCHEME = 'coinflow';
 // 冒烟测试模块只在未打包环境加载：安装包不携带 smoke.js，且打包后 COINFLOW_SMOKE_* 环境变量一律无效。
@@ -496,6 +497,21 @@ async function readLedgerFile() {
 
 async function readLedgerFileFromDisk() {
   const paths = getLedgerPaths();
+  if (!IS_SMOKE_TEST && (app.isPackaged || !process.env.COINFLOW_LEDGER_DIR)) {
+    try {
+      const migration = await migrateLegacyLedger({
+        homeDir: process.env.USERPROFILE || os.homedir(),
+        targetPaths: paths
+      });
+      if (migration) {
+        console.warn(
+          `[Ledger] Adopted fuller ledger (${migration.count} records) from ${migration.source}`
+        );
+      }
+    } catch (error) {
+      console.error('[Ledger] Legacy ledger migration skipped:', error);
+    }
+  }
   await fs.promises.mkdir(paths.ledgerDir, { recursive: true });
   hardenLedgerDirAcl(paths.ledgerDir);
 
