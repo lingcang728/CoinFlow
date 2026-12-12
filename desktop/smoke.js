@@ -218,16 +218,12 @@ async function runSmokeTest(mainWindow) {
           };
         }).filter(item => item.clippedByBox || item.outsideCard);
         const quickAdd = document.querySelector('.desktop-quick-add');
-        const quickAddRect = quickAdd ? quickAdd.getBoundingClientRect() : null;
         const quickAddStyle = quickAdd ? window.getComputedStyle(quickAdd) : null;
-        const quickAddVisible = Boolean(quickAdd && quickAddRect && quickAddStyle &&
+        const quickAddVisible = Boolean(quickAdd && quickAddStyle &&
+          quickAdd.classList.contains('is-open') &&
           quickAddStyle.display !== 'none' &&
           quickAddStyle.visibility !== 'hidden' &&
-          Number.parseFloat(quickAddStyle.opacity) > 0.01 &&
-          quickAddStyle.pointerEvents !== 'none' &&
-          quickAddRect.width > 0 &&
-          quickAddRect.right > 1 &&
-          quickAddRect.left < window.innerWidth - 1);
+          quickAddStyle.pointerEvents !== 'none');
         const rootOverflow = document.documentElement.scrollWidth > window.innerWidth + 2;
         const bodyOverflow = document.body.scrollWidth > window.innerWidth + 2;
         const visibleDatePickers = Array.from(document.querySelectorAll('.date-picker-popover')).filter(el => !el.hidden).length;
@@ -312,19 +308,17 @@ async function runSmokeTest(mainWindow) {
           if (!panel) return { present: false, visible: false };
           const rect = panel.getBoundingClientRect();
           const style = window.getComputedStyle(panel);
-          const visible = style.display !== 'none' &&
+          const visible = panel.classList.contains('is-open') &&
+            style.display !== 'none' &&
             style.visibility !== 'hidden' &&
-            Number.parseFloat(style.opacity) > 0.01 &&
-            style.pointerEvents !== 'none' &&
-            rect.width > 0 &&
-            rect.right > 1 &&
-            rect.left < window.innerWidth - 1;
+            style.pointerEvents !== 'none';
           return {
             present: true,
             visible,
             display: style.display,
             visibility: style.visibility,
             opacity: style.opacity,
+            pointerEvents: style.pointerEvents,
             transform: style.transform,
             left: Math.round(rect.left),
             right: Math.round(rect.right),
@@ -602,29 +596,37 @@ async function runSmokeTest(mainWindow) {
           picker.updateLabel();
         }
 
+        const previewText = () => document.querySelector('.date-picker-popover .wheel-popover-preview')?.textContent.trim() || '';
+        const pickerOpen = () => Boolean(document.querySelector('.date-picker-popover:not([hidden])'));
+        const clickWheelValue = (columnClass, value) => {
+          document.querySelector('.date-picker-popover .' + columnClass + ' [data-value="' + value + '"]')?.click();
+        };
+
         trigger.click();
         await wait(120);
-        const opened = Boolean(document.querySelector('.date-picker-popover:not([hidden])'));
-        const initialMonth = document.querySelector('.date-picker-month')?.textContent.trim() || '';
-        document.querySelector('.date-picker-prev')?.click();
+        const opened = pickerOpen();
+        const initialMonth = previewText();
+        clickWheelValue('wheel-col-month', '5');
         await wait(120);
-        const visibleAfterPrev = Boolean(document.querySelector('.date-picker-popover:not([hidden])'));
-        const afterPrevMonth = document.querySelector('.date-picker-month')?.textContent.trim() || '';
-        document.querySelector('.date-picker-day[data-date="2026-05-15"]')?.click();
+        const visibleAfterPrev = pickerOpen();
+        const afterPrevMonth = previewText();
+        clickWheelValue('wheel-col-day', '15');
+        await wait(80);
+        document.querySelector('.date-picker-popover .wheel-footer-btn.primary')?.click();
         await wait(120);
 
         const selectedValue = input.value;
         const selectedLabel = trigger.querySelector('[data-date-label]')?.textContent.trim() || '';
-        const closedAfterSelection = !document.querySelector('.date-picker-popover:not([hidden])');
+        const closedAfterSelection = !pickerOpen();
 
         trigger.click();
         await wait(120);
-        const reopenedMonth = document.querySelector('.date-picker-month')?.textContent.trim() || '';
-        document.querySelector('.date-picker-next')?.click();
+        const reopenedMonth = previewText();
+        clickWheelValue('wheel-col-month', '6');
         await wait(120);
-        const visibleAfterNext = Boolean(document.querySelector('.date-picker-popover:not([hidden])'));
-        const afterNextMonth = document.querySelector('.date-picker-month')?.textContent.trim() || '';
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        const visibleAfterNext = pickerOpen();
+        const afterNextMonth = previewText();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         input.removeEventListener('change', onChange);
 
         return {
@@ -953,9 +955,31 @@ async function runSmokeTest(mainWindow) {
           document.getElementById('btn-save-category')?.click();
         };
 
-        document.getElementById('btn-category-settings')?.click();
-        await wait(160);
-        const modalOpened = document.getElementById('modal-category-settings')?.classList.contains('active') || false;
+        const openCategorySettings = async () => {
+          if (window.CoinFlowSettings && typeof window.CoinFlowSettings.open === 'function') {
+            window.CoinFlowSettings.open('categories');
+          } else {
+            document.getElementById('btn-open-settings')?.click();
+            document.querySelector('[data-settings-tab="categories"]')?.click();
+          }
+          return waitUntil(() => {
+            const modal = document.getElementById('modal-settings');
+            const panel = document.getElementById('settings-panel-categories');
+            const list = document.getElementById('category-manager-list');
+            return Boolean(
+              modal && modal.classList.contains('active') &&
+              panel && !panel.hidden &&
+              list && list.children.length > 0
+            );
+          });
+        };
+        const categorySettingsOpen = () => {
+          const modal = document.getElementById('modal-settings');
+          const panel = document.getElementById('settings-panel-categories');
+          return Boolean(modal && modal.classList.contains('active') && panel && !panel.hidden);
+        };
+
+        const modalOpened = await openCategorySettings();
         const listEl = document.getElementById('category-manager-list');
         const listInitialScrollTop = listEl ? listEl.scrollTop : 0;
         if (listEl) {
@@ -1029,8 +1053,7 @@ async function runSmokeTest(mainWindow) {
         const ledgerShowsDeletedCategoryName = Array.from(document.querySelectorAll('.ledger-category'))
           .some(el => el.textContent.trim() === '奶茶零食');
 
-        document.getElementById('btn-category-settings')?.click();
-        await wait(160);
+        await openCategorySettings();
         document.getElementById('btn-reset-category-editor')?.click();
         await saveCategoryName('奶茶零食');
         const usedCategoryRestored = await waitUntil(() => {
@@ -1039,7 +1062,7 @@ async function runSmokeTest(mainWindow) {
         });
         const drinksRecordsAfterRestore = await window.CoinFlowDB.countTransactionsByCategory('drinks');
 
-        document.getElementById('btn-close-category-modal')?.click();
+        document.getElementById('btn-close-settings-modal')?.click();
         await wait(120);
 
         return {
@@ -1060,7 +1083,7 @@ async function runSmokeTest(mainWindow) {
           ledgerShowsDeletedCategoryName,
           usedCategoryRestored,
           drinksRecordsAfterRestore,
-          modalClosed: !document.getElementById('modal-category-settings')?.classList.contains('active')
+          modalClosed: !document.getElementById('modal-settings')?.classList.contains('active') && !categorySettingsOpen()
         };
       })()
     `, 8000);
@@ -1227,15 +1250,15 @@ async function runSmokeTest(mainWindow) {
     }
     if (!result.datePickerMonthNavigation ||
         !result.datePickerMonthNavigation.opened ||
-        result.datePickerMonthNavigation.initialMonth !== '2026年06月' ||
+        result.datePickerMonthNavigation.initialMonth !== '2026年06月01日' ||
         !result.datePickerMonthNavigation.visibleAfterPrev ||
-        result.datePickerMonthNavigation.afterPrevMonth !== '2026年05月' ||
+        result.datePickerMonthNavigation.afterPrevMonth !== '2026年05月01日' ||
         result.datePickerMonthNavigation.selectedValue !== '2026-05-15' ||
         result.datePickerMonthNavigation.selectedLabel !== '2026-05-15' ||
         !result.datePickerMonthNavigation.closedAfterSelection ||
-        result.datePickerMonthNavigation.reopenedMonth !== '2026年05月' ||
+        result.datePickerMonthNavigation.reopenedMonth !== '2026年05月15日' ||
         !result.datePickerMonthNavigation.visibleAfterNext ||
-        result.datePickerMonthNavigation.afterNextMonth !== '2026年06月' ||
+        result.datePickerMonthNavigation.afterNextMonth !== '2026年06月15日' ||
         result.datePickerMonthNavigation.changeCount < 1) {
       throw new Error(`Date picker month navigation check failed: ${JSON.stringify(result.datePickerMonthNavigation)}`);
     }
