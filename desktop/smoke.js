@@ -223,6 +223,8 @@ async function runSmokeTest(mainWindow) {
         const quickAddVisible = Boolean(quickAdd && quickAddRect && quickAddStyle &&
           quickAddStyle.display !== 'none' &&
           quickAddStyle.visibility !== 'hidden' &&
+          Number.parseFloat(quickAddStyle.opacity) > 0.01 &&
+          quickAddStyle.pointerEvents !== 'none' &&
           quickAddRect.width > 0 &&
           quickAddRect.right > 1 &&
           quickAddRect.left < window.innerWidth - 1);
@@ -312,6 +314,8 @@ async function runSmokeTest(mainWindow) {
           const style = window.getComputedStyle(panel);
           const visible = style.display !== 'none' &&
             style.visibility !== 'hidden' &&
+            Number.parseFloat(style.opacity) > 0.01 &&
+            style.pointerEvents !== 'none' &&
             rect.width > 0 &&
             rect.right > 1 &&
             rect.left < window.innerWidth - 1;
