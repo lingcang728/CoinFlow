@@ -4,7 +4,7 @@
   "description": "Electron-first 桌面端本地记账应用",
   "main": "desktop/main.js",
   "scripts": {
-    "dev": "electron .",
+    "dev": "node scripts/dev-server.js",
     "desktop": "electron .",
     "start": "electron .",
     "prebuild:desktop": "node scripts/verify-vendor.js",
@@ -15,6 +15,7 @@
     "postrelease:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean-release-artifacts.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-desktop-shortcut.ps1",
     "shortcut:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-desktop-shortcut.ps1",
     "smoke:desktop": "electron . --coinflow-smoke",
+    "test": "node --test tests/*.test.js",
     "install:electron": "node node_modules/electron/install.js"
   },
   "keywords": [
@@ -34,7 +35,6 @@
     },
     "files": [
       "assets/**/*",
-      "!assets/icons/icon_old_backup.ico",
       "css/**/*",
       "desktop/**/*",
       "!desktop/smoke.js",
@@ -80,7 +80,6 @@
   },
   "devDependencies": {
     "electron": "^42.11.6",
-    "electron-builder": "^26.15.3",
-    "sharp": "^0.34.5"
+    "electron-builder": "^26.15.3"
   }
 }

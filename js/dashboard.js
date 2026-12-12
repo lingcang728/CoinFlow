@@ -1,6 +1,6 @@
-// CoinFlow desktop dashboard rendering.
+// CoinFlow 一体化看板与主账单工作台（合并明细页、去除重复卡片与 60fps 帧循环）
 (function() {
-  const monthDisplay = document.getElementById('current-month-display');
+  const monthDisplay = document.getElementById('current-month-text') || document.getElementById('current-month-display');
   const spentDisplay = document.getElementById('total-spent-display');
   const remainingDisplay = document.getElementById('remaining-budget-display');
   const totalBudgetDisplay = document.getElementById('total-budget-display');
@@ -12,11 +12,10 @@
   const legendContainer = document.getElementById('chart-legend-container');
   const centerPercent = document.getElementById('chart-center-percent');
   const progressList = document.getElementById('dashboard-category-progress-list');
-  const recentList = document.getElementById('dashboard-recent-list');
-  const btnViewAll = document.getElementById('btn-view-all-transactions');
   const ledgerFilterRow = document.getElementById('dashboard-ledger-filters');
   const ledgerList = document.getElementById('dashboard-ledger-list');
   const ledgerSortBtn = document.getElementById('dashboard-ledger-sort');
+  const ledgerSearchInput = document.getElementById('dashboard-ledger-search');
   const dashboardMonthTotal = document.getElementById('dashboard-month-total');
   const dashboardMonthCount = document.getElementById('dashboard-month-count');
   const dashboardMonthAverage = document.getElementById('dashboard-month-average');
@@ -24,24 +23,65 @@
   let hasBoundEvents = false;
   let activeLedgerFilter = 'all';
   let ledgerSortType = 'time-desc';
-  const amountAnimationFrames = new WeakMap();
-  const percentAnimationFrames = new WeakMap();
+  let searchTerm = '';
+  let latestStats = null;
+  let latestDailyAverage = 0;
 
   function init() {
     if (!hasBoundEvents) {
-      if (btnViewAll) {
-        btnViewAll.addEventListener('click', () => window.navigateToPage('transactions'));
-      }
-
       if (ledgerSortBtn) {
         ledgerSortBtn.addEventListener('click', () => {
           ledgerSortType = ledgerSortType === 'time-desc' ? 'amount-desc' : 'time-desc';
-          ledgerSortBtn.innerHTML = ledgerSortType === 'time-desc'
-            ? '排序：时间降序 <span>⌄</span>'
-            : '排序：金额降序 <span>⌄</span>';
-          render();
+          const labelSpan = ledgerSortBtn.querySelector('span');
+          if (labelSpan) {
+            labelSpan.textContent = ledgerSortType === 'time-desc' ? '时间降序' : '金额降序';
+          }
+          if (latestStats) {
+            renderLedger(latestStats, latestDailyAverage);
+          } else {
+            render();
+          }
         });
       }
+
+      if (ledgerSearchInput) {
+        let searchTimer = 0;
+        ledgerSearchInput.addEventListener('input', () => {
+          searchTerm = ledgerSearchInput.value.trim().toLowerCase();
+          if (searchTimer) clearTimeout(searchTimer);
+          searchTimer = window.setTimeout(() => {
+            if (latestStats) {
+              renderLedger(latestStats, latestDailyAverage);
+            } else {
+              render();
+            }
+          }, 90);
+        });
+      }
+
+      // 事件委托：点击或回车任意账单行直接就地编辑，不再重复挂载数百个监听器
+      if (ledgerList) {
+        ledgerList.addEventListener('click', (event) => {
+          const row = event.target.closest('.ledger-row[data-id]');
+          if (!row || !ledgerList.contains(row)) return;
+          if (window.CoinFlowTransactions && typeof window.CoinFlowTransactions.openEditModal === 'function') {
+            window.CoinFlowTransactions.openEditModal(row.dataset.id);
+          }
+        });
+        ledgerList.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          const row = event.target.closest('.ledger-row[data-id]');
+          if (!row || !ledgerList.contains(row)) return;
+          event.preventDefault();
+          if (window.CoinFlowTransactions && typeof window.CoinFlowTransactions.openEditModal === 'function') {
+            window.CoinFlowTransactions.openEditModal(row.dataset.id);
+          }
+        });
+      }
+
+      window.CoinFlowUtils.events.on('categoriesChanged', () => {
+        renderLedgerFilters();
+      });
 
       hasBoundEvents = true;
     }
@@ -65,6 +105,7 @@
       activeLedgerFilter = 'all';
     }
 
+    const fragment = document.createDocumentFragment();
     filters.forEach((filter) => {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -79,82 +120,15 @@
           item.classList.toggle('active', isActive);
           item.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         });
-        render();
+        if (latestStats) {
+          renderLedger(latestStats, latestDailyAverage);
+        } else {
+          render();
+        }
       });
-      ledgerFilterRow.appendChild(btn);
+      fragment.appendChild(btn);
     });
-  }
-
-  function animateAmount(element, end, duration = 420) {
-    if (!element) return;
-
-    if (window.CoinFlowPerf && window.CoinFlowPerf.prefersReducedMotion()) {
-      element.textContent = window.CoinFlowUtils.formatAmount(end);
-      return;
-    }
-    const prevVal = parseFloat(element.textContent.replace('¥', '').replace(/,/g, '')) || 0;
-    // 数值没变就不重跑滚动动画：普通刷新（记账后/切页）时大部分数字是不变的，
-    // 全卡片一起重滚会显得画面一直在晃。
-    if (Math.abs(end - prevVal) < 0.005) {
-      element.textContent = window.CoinFlowUtils.formatAmount(end);
-      return;
-    }
-    const start = performance.now();
-    const previousFrame = amountAnimationFrames.get(element);
-    if (previousFrame) {
-      cancelAnimationFrame(previousFrame);
-    }
-
-    const easeOutCubic = (value) => 1 - Math.pow(1 - value, 3);
-
-    function tick(timestamp) {
-      const progress = Math.min((timestamp - start) / duration, 1);
-      const value = prevVal + (end - prevVal) * easeOutCubic(progress);
-      element.textContent = window.CoinFlowUtils.formatAmount(value);
-      if (progress < 1) {
-        amountAnimationFrames.set(element, requestAnimationFrame(tick));
-      } else {
-        element.textContent = window.CoinFlowUtils.formatAmount(end);
-        amountAnimationFrames.delete(element);
-      }
-    }
-
-    amountAnimationFrames.set(element, requestAnimationFrame(tick));
-  }
-
-  function animatePercent(element, end, duration = 360) {
-    if (!element) return;
-
-    if (window.CoinFlowPerf && window.CoinFlowPerf.prefersReducedMotion()) {
-      element.textContent = `${Math.round(end)}%`;
-      return;
-    }
-    const prevVal = parseFloat(element.textContent.replace('%', '')) || 0;
-    if (Math.round(end) === Math.round(prevVal)) {
-      element.textContent = `${Math.round(end)}%`;
-      return;
-    }
-    const start = performance.now();
-    const previousFrame = percentAnimationFrames.get(element);
-    if (previousFrame) {
-      cancelAnimationFrame(previousFrame);
-    }
-
-    const easeOut = (value) => 1 - Math.pow(1 - value, 3);
-
-    function tick(timestamp) {
-      const progress = Math.min((timestamp - start) / duration, 1);
-      const value = prevVal + (end - prevVal) * easeOut(progress);
-      element.textContent = `${Math.round(value)}%`;
-      if (progress < 1) {
-        percentAnimationFrames.set(element, requestAnimationFrame(tick));
-      } else {
-        element.textContent = `${Math.round(end)}%`;
-        percentAnimationFrames.delete(element);
-      }
-    }
-
-    percentAnimationFrames.set(element, requestAnimationFrame(tick));
+    ledgerFilterRow.appendChild(fragment);
   }
 
   async function render() {
@@ -174,21 +148,26 @@
       const clampedProgress = Math.min(progressPercent, 100);
       const progressClass = progressPercent >= 90 ? 'danger' : progressPercent >= 70 ? 'warning' : 'success';
 
-      animateAmount(spentDisplay, stats.totalSpent, 520);
+      latestStats = stats;
+      latestDailyAverage = dailyAverage;
+
+      if (spentDisplay) {
+        spentDisplay.textContent = window.CoinFlowUtils.formatAmount(stats.totalSpent);
+      }
       if (remainingDisplay) {
         remainingDisplay.classList.toggle('success', stats.remainingBudget >= 0);
         remainingDisplay.classList.toggle('is-negative', stats.remainingBudget < 0);
-        animateAmount(remainingDisplay, stats.remainingBudget, 520);
+        remainingDisplay.textContent = window.CoinFlowUtils.formatAmount(stats.remainingBudget);
       }
       if (totalBudgetDisplay) {
-        animateAmount(totalBudgetDisplay, stats.totalBudget, 520);
+        totalBudgetDisplay.textContent = window.CoinFlowUtils.formatAmount(stats.totalBudget);
       }
       if (budgetProgressText) {
-        animatePercent(budgetProgressText, progressPercent);
+        budgetProgressText.textContent = `${Math.round(progressPercent)}%`;
       }
       if (remainingBudgetRatio) {
         remainingBudgetRatio.classList.toggle('is-negative', remainingPercent < 0);
-        animatePercent(remainingBudgetRatio, remainingPercent);
+        remainingBudgetRatio.textContent = `${Math.round(remainingPercent)}%`;
       }
       if (summaryDailyAverage) {
         summaryDailyAverage.textContent = window.CoinFlowUtils.formatAmount(dailyAverage);
@@ -204,11 +183,9 @@
 
       renderDoughnut(stats);
       renderCategoryBudgets(stats);
-      renderRecent(stats.transactions);
       renderLedger(stats, dailyAverage);
     } catch (err) {
       console.error('渲染首页看板失败:', err);
-      // 账本读取失败时给用户可见提示，而不是静默留下一个空看板。
       window.CoinFlowUtils.showToast('账本数据加载失败，请重试或重启应用', 'error');
     }
   }
@@ -218,8 +195,9 @@
     const chartLabels = [];
     const chartData = [];
     const chartColors = [];
+    const entries = window.CoinFlowCategories.getStatsCategoryEntries(stats);
 
-    getStatsCategoryEntries(stats).forEach(([key, cat]) => {
+    entries.forEach(([key, cat]) => {
       const spent = stats.categorySpent[key] || 0;
       if (spent > 0) {
         chartLabels.push(cat.name);
@@ -235,7 +213,7 @@
     if (centerPercent) {
       const percent = stats.totalBudget > 0 ? Math.round((stats.totalSpent / stats.totalBudget) * 100) : 0;
       centerPercent.textContent = `${percent}%`;
-      centerPercent.style.color = percent >= 100 ? 'var(--color-danger)' : '#fff';
+      centerPercent.style.color = percent >= 100 ? 'var(--color-danger)' : '#f8fafc';
     }
 
     if (!legendContainer) return;
@@ -245,36 +223,42 @@
       return;
     }
 
-    getStatsCategoryEntries(stats).forEach(([key, cat]) => {
-      const spent = stats.categorySpent[key] || 0;
-      if (spent <= 0) return;
-
-      const ratio = stats.totalSpent > 0 ? ((spent / stats.totalSpent) * 100).toFixed(1) : '0.0';
-      const legendItem = document.createElement('div');
-      legendItem.className = 'legend-row';
-      legendItem.innerHTML = `
-        <span class="legend-dot" style="background:${cat.color};"></span>
-        <span class="legend-name">${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
-        <span class="legend-value">¥${spent.toFixed(2)}</span>
-        <span class="legend-ratio">${ratio}%</span>
-      `;
-      legendContainer.appendChild(legendItem);
-    });
+    const fragment = document.createDocumentFragment();
+    entries
+      .filter(([key]) => (stats.categorySpent[key] || 0) > 0)
+      .sort(([kA], [kB]) => (stats.categorySpent[kB] || 0) - (stats.categorySpent[kA] || 0))
+      .forEach(([key, cat]) => {
+        const spent = stats.categorySpent[key] || 0;
+        const ratio = stats.totalSpent > 0 ? ((spent / stats.totalSpent) * 100).toFixed(1) : '0.0';
+        const legendItem = document.createElement('div');
+        legendItem.className = 'legend-row';
+        legendItem.innerHTML = `
+          <span class="legend-dot" style="background:${cat.color};"></span>
+          <span class="legend-name">${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
+          <span class="legend-value">¥${spent.toFixed(2)}</span>
+          <span class="legend-ratio">${ratio}%</span>
+        `;
+        fragment.appendChild(legendItem);
+      });
+    legendContainer.appendChild(fragment);
   }
 
   function renderCategoryBudgets(stats) {
     if (!progressList) return;
     progressList.innerHTML = '';
+    const fragment = document.createDocumentFragment();
 
-    getStatsCategoryEntries(stats).forEach(([key, cat]) => {
+    window.CoinFlowCategories.getStatsCategoryEntries(stats).forEach(([key, cat]) => {
       const spent = stats.categorySpent[key] || 0;
       const budget = stats.categoryBudgets[key] || 0;
       if (cat.deleted && spent <= 0) return;
-      // 未设预算的分类不亮满格警告条：percent 恒 0，右侧标注「未设预算」。
+
       const hasBudget = budget > 0;
       const percent = hasBudget ? (spent / budget) * 100 : 0;
       const colorClass = !hasBudget ? 'success' : percent > 100 ? 'danger' : percent > 85 ? 'warning' : 'success';
-      const overText = hasBudget && percent > 100 ? `<small style="color:var(--color-danger);">超 ¥${(spent - budget).toFixed(0)}</small>` : '';
+      const overText = hasBudget && percent > 100
+        ? `<small class="over-budget-tag">超 ¥${(spent - budget).toFixed(0)}</small>`
+        : '';
       const budgetText = hasBudget ? `/ ¥${budget.toFixed(0)}` : '未设预算';
 
       const div = document.createElement('div');
@@ -292,56 +276,13 @@
           </div>
         </div>
         <div class="progress-bar-container">
-          <div class="progress-bar ${colorClass}" data-width="${Math.min(percent, 100)}" style="width:0%;"></div>
+          <div class="progress-bar ${colorClass}" style="width:${Math.min(percent, 100)}%;"></div>
         </div>
       `;
-      progressList.appendChild(div);
+      fragment.appendChild(div);
     });
 
-    requestAnimationFrame(() => {
-      progressList.querySelectorAll('.progress-bar[data-width]').forEach((bar) => {
-        bar.style.width = `${bar.dataset.width}%`;
-      });
-    });
-  }
-
-  function renderRecent(transactions) {
-    if (!recentList) return;
-    recentList.innerHTML = '';
-
-    const recentTxs = transactions.slice(0, 6);
-    if (recentTxs.length === 0) {
-      recentList.innerHTML = '<div class="empty-state">本月还没有记账记录</div>';
-      return;
-    }
-
-    recentTxs.forEach((tx) => {
-      const cat = window.CoinFlowCategories.getCategory(tx.category);
-      const label = window.CoinFlowUtils.escapeHtml(tx.note || cat.name);
-      const div = document.createElement('div');
-      div.className = 'tx-row';
-      div.setAttribute('role', 'button');
-      div.setAttribute('tabindex', '0');
-      div.setAttribute('aria-label', `查看明细：${label} ¥${tx.amount.toFixed(2)}`);
-      div.addEventListener('click', () => window.navigateToPage('transactions'));
-      div.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          window.navigateToPage('transactions');
-        }
-      });
-      div.innerHTML = `
-        <div class="tx-left">
-          ${window.CoinFlowCategories.iconHtml(cat)}
-          <div>
-            <div class="tx-title">${label}</div>
-            <div class="tx-subtitle">${window.CoinFlowUtils.formatFriendlyDate(tx.date)} · ${window.CoinFlowUtils.escapeHtml(cat.name)}</div>
-          </div>
-        </div>
-        <div class="tx-amount">-¥${tx.amount.toFixed(2)}</div>
-      `;
-      recentList.appendChild(div);
-    });
+    progressList.appendChild(fragment);
   }
 
   function renderLedger(stats, dailyAverage) {
@@ -350,6 +291,13 @@
     let transactions = stats.transactions.slice();
     if (activeLedgerFilter !== 'all') {
       transactions = transactions.filter((tx) => tx.category === activeLedgerFilter);
+    }
+    if (searchTerm) {
+      transactions = transactions.filter((tx) => {
+        const cat = window.CoinFlowCategories.getCategory(tx.category);
+        const searchable = `${tx.note || ''} ${cat.name || ''} ${tx.date || ''}`.toLowerCase();
+        return searchable.includes(searchTerm);
+      });
     }
 
     if (ledgerSortType === 'amount-desc') {
@@ -363,27 +311,39 @@
 
     ledgerList.innerHTML = '';
     if (transactions.length === 0) {
-      ledgerList.innerHTML = '<div class="empty-state">当月尚无符合筛选条件的账单</div>';
-    } else if (ledgerSortType === 'amount-desc') {
-      ledgerList.appendChild(buildLedgerGroup('金额排序', transactions));
+      ledgerList.innerHTML = `
+        <div class="empty-state ledger-empty">
+          <p>${searchTerm || activeLedgerFilter !== 'all' ? '没有符合筛选条件的账单' : '本月还没有记账记录'}</p>
+          ${!searchTerm && activeLedgerFilter === 'all' ? '<button type="button" class="btn-secondary empty-cta-btn" data-open-quick-add>记第一笔账</button>' : ''}
+        </div>
+      `;
+      const emptyBtn = ledgerList.querySelector('[data-open-quick-add]');
+      if (emptyBtn) {
+        emptyBtn.addEventListener('click', () => window.openQuickAdd && window.openQuickAdd());
+      }
     } else {
-      const grouped = {};
-      transactions.forEach((tx) => {
-        if (!grouped[tx.date]) grouped[tx.date] = [];
-        grouped[tx.date].push(tx);
-      });
-
-      Object.keys(grouped).sort((a, b) => b.localeCompare(a)).forEach((dateStr) => {
-        ledgerList.appendChild(buildLedgerGroup(dateStr, grouped[dateStr]));
-      });
+      const fragment = document.createDocumentFragment();
+      if (ledgerSortType === 'amount-desc') {
+        fragment.appendChild(buildLedgerGroup('按金额降序', transactions));
+      } else {
+        const grouped = {};
+        transactions.forEach((tx) => {
+          if (!grouped[tx.date]) grouped[tx.date] = [];
+          grouped[tx.date].push(tx);
+        });
+        Object.keys(grouped).sort((a, b) => b.localeCompare(a)).forEach((dateStr) => {
+          fragment.appendChild(buildLedgerGroup(dateStr, grouped[dateStr]));
+        });
+      }
+      ledgerList.appendChild(fragment);
     }
 
-    const filteredTotal = transactions.reduce((sum, tx) => sum + tx.amount, 0);
+    const filteredTotal = parseFloat(transactions.reduce((sum, tx) => sum + tx.amount, 0).toFixed(2));
     if (dashboardMonthTotal) {
       dashboardMonthTotal.textContent = window.CoinFlowUtils.formatAmount(filteredTotal);
     }
     if (dashboardMonthCount) {
-      dashboardMonthCount.textContent = transactions.length;
+      dashboardMonthCount.textContent = String(transactions.length);
     }
     if (dashboardMonthAverage) {
       dashboardMonthAverage.textContent = window.CoinFlowUtils.formatAmount(dailyAverage);
@@ -397,38 +357,37 @@
     const isDate = /^\d{4}-\d{2}-\d{2}$/.test(label);
     const dayLabel = isDate ? formatDashboardDate(label) : label;
 
-    group.innerHTML = `
-      <div class="ledger-day-header">
-        <span>${dayLabel}</span>
-        <span>支出 <strong>¥${daySpent.toFixed(2)}</strong></span>
-      </div>
+    const header = document.createElement('div');
+    header.className = 'ledger-day-header';
+    header.innerHTML = `
+      <span>${dayLabel}</span>
+      <span>支出 <strong>¥${daySpent.toFixed(2)}</strong></span>
     `;
+    group.appendChild(header);
 
     txs.forEach((tx) => {
       const cat = window.CoinFlowCategories.getCategory(tx.category);
       const labelText = window.CoinFlowUtils.escapeHtml(tx.note || cat.name);
+      const timeMeta = isDate ? formatTxTime(tx.createdAt) : tx.date;
       const row = document.createElement('div');
       row.className = 'ledger-row';
+      row.dataset.id = String(tx.id);
       row.setAttribute('role', 'button');
       row.setAttribute('tabindex', '0');
-      row.setAttribute('aria-label', `查看明细：${labelText} ¥${tx.amount.toFixed(2)}`);
+      row.setAttribute('aria-label', `编辑账单：${labelText} ¥${tx.amount.toFixed(2)}`);
       row.innerHTML = `
         <div class="ledger-left">
           ${window.CoinFlowCategories.iconHtml(cat)}
-          <div>
+          <div class="ledger-text-block">
             <div class="ledger-title">${labelText}</div>
-            <div class="ledger-subtitle">${formatTxTime(tx.createdAt)} <span class="ledger-category">${window.CoinFlowUtils.escapeHtml(cat.name)}</span></div>
+            <div class="ledger-subtitle">
+              ${timeMeta ? `<span>${timeMeta}</span><span class="meta-dot" aria-hidden="true">·</span>` : ''}
+              <span class="ledger-category">${window.CoinFlowUtils.escapeHtml(cat.name)}</span>
+            </div>
           </div>
         </div>
         <div class="ledger-amount">-¥${tx.amount.toFixed(2)}</div>
       `;
-      row.addEventListener('click', () => window.navigateToPage('transactions'));
-      row.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          window.navigateToPage('transactions');
-        }
-      });
       group.appendChild(row);
     });
 
@@ -441,32 +400,7 @@
     const day = String(date.getDate()).padStart(2, '0');
     const friendly = window.CoinFlowUtils.formatFriendlyDate(dateStr);
     const plain = `${date.getMonth() + 1}月${date.getDate()}日`;
-    return friendly === plain ? `${month}月${day}日` : `${month}月${day}日  ${friendly}`;
-  }
-
-  function getStatsCategoryEntries(stats) {
-    const entries = window.CoinFlowCategories.getCategoryEntries();
-    const seen = new Set(entries.map(([key]) => key));
-    Object.keys(stats.categorySpent || {}).forEach(key => {
-      const spent = stats.categorySpent[key] || 0;
-      if (!seen.has(key) && spent > 0) {
-        entries.push([key, window.CoinFlowCategories.getCategory(key)]);
-        seen.add(key);
-      }
-    });
-    // 预算表里的陈旧 key（分类被 DB 层硬删/手工改过文件）只保留还能解析到
-    // 真实分类的，否则看板会渲染出以 key 为名的幽灵行。
-    const knownKeys = new Set(
-      window.CoinFlowCategories.getCategoryEntries({ includeDeleted: true }).map(([key]) => key)
-    );
-    Object.keys(stats.categoryBudgets || {}).forEach(key => {
-      const category = window.CoinFlowCategories.getCategory(key);
-      if (!seen.has(key) && knownKeys.has(key) && !category.deleted) {
-        entries.push([key, category]);
-        seen.add(key);
-      }
-    });
-    return entries;
+    return friendly === plain ? `${month}月${day}日` : `${month}月${day}日 · ${friendly}`;
   }
 
   function formatTxTime(createdAt) {

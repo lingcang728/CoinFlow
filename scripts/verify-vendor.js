@@ -17,10 +17,6 @@ const fs = require('fs');
 const path = require('path');
 
 const VENDOR_PINNED = {
-  'idb/idb.umd.js': {
-    version: 'idb@8.0.3',
-    sha256: 'ff4b3763d5b8e7981f606cb3d46df37ac5b7fc1d4b4eca34da129b47219edd59'
-  },
   'chartjs/chart.umd.min.js': {
     version: 'chart.js@4.5.1',
     sha256: '48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a'

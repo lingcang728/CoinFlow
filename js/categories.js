@@ -725,11 +725,37 @@
     return categoryList;
   }
 
+  // 看板 / Excel / HTML 报告 / 统计页共用的分类展示列表：
+  // 自动剔除预算表里已不存在的幽灵 key，避免各处副本修复进度不一致。
+  function getStatsCategoryEntries(stats) {
+    const entries = getCategoryEntries();
+    const seen = new Set(entries.map(([key]) => key));
+    Object.keys((stats && stats.categorySpent) || {}).forEach((key) => {
+      const spent = stats.categorySpent[key] || 0;
+      if (!seen.has(key) && spent > 0) {
+        entries.push([key, getCategory(key)]);
+        seen.add(key);
+      }
+    });
+    const knownKeys = new Set(
+      getCategoryEntries({ includeDeleted: true }).map(([key]) => key)
+    );
+    Object.keys((stats && stats.categoryBudgets) || {}).forEach((key) => {
+      const category = getCategory(key);
+      if (!seen.has(key) && knownKeys.has(key) && !isCategoryDeleted(category)) {
+        entries.push([key, category]);
+        seen.add(key);
+      }
+    });
+    return entries;
+  }
+
   window.CoinFlowCategories = {
     init,
     getCategory,
     getCategoryEntries,
     getCategoryList,
+    getStatsCategoryEntries,
     getIconStyle,
     iconHtml,
     isCategoryDeleted,
@@ -743,7 +769,6 @@
     createCategory,
     updateCategory,
     deleteCategory,
-    deleteOrHideCategory: deleteCategory,
     restoreCategory,
     resetToDefaultCategories
   };

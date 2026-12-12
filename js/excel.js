@@ -204,7 +204,8 @@ async function saveImportedTransactions(rawTransactions, invalidRowCount = 0) {
     successCount: saved.length,
     skippedCount: invalidRowCount + (saved.skippedCount || 0),
     createdCategories: plan.createdCategories,
-    restoredCategories: plan.restoredCategories
+    restoredCategories: plan.restoredCategories,
+    savedTransactions: saved
   };
 }
 
@@ -239,28 +240,7 @@ function extractGenericTransactionsFromRows(rows, XLSX) {
 }
 
 function getReportCategoryEntries(stats) {
-  const entries = window.CoinFlowCategories.getCategoryEntries();
-  const seen = new Set(entries.map(([key]) => key));
-  Object.keys(stats.categorySpent || {}).forEach(key => {
-    const spent = stats.categorySpent[key] || 0;
-    if (!seen.has(key) && spent > 0) {
-      entries.push([key, window.CoinFlowCategories.getCategory(key)]);
-      seen.add(key);
-    }
-  });
-  // 预算表里的陈旧 key（分类被 DB 层硬删/手工改过文件）只保留还能解析到真实分类的，
-  // 否则报表会渲染出以 key 为名的幽灵行。
-  const knownKeys = new Set(
-    window.CoinFlowCategories.getCategoryEntries({ includeDeleted: true }).map(([key]) => key)
-  );
-  Object.keys(stats.categoryBudgets || {}).forEach(key => {
-    const category = window.CoinFlowCategories.getCategory(key);
-    if (!seen.has(key) && knownKeys.has(key) && !category.deleted) {
-      entries.push([key, category]);
-      seen.add(key);
-    }
-  });
-  return entries.filter(([key, cat]) => {
+  return window.CoinFlowCategories.getStatsCategoryEntries(stats).filter(([key, cat]) => {
     const spent = stats.categorySpent[key] || 0;
     const budget = stats.categoryBudgets[key] || 0;
     return !cat.deleted || spent > 0 || budget > 0;
@@ -385,31 +365,48 @@ function importFromExcel(file, defaultYear) {
 
         purgePrototypePollution();
 
-        // 先写凌苍格式（内置分类 key），再写通用格式（分类名→key 映射）；
-        // addTransactions 内部按内容指纹去重，重复导入/路径重叠都不会翻倍。
-        const legacySaved = legacyTransactions.length > 0
-          ? await window.CoinFlowDB.addTransactions(legacyTransactions)
-          : [];
-        const genericSaved = genericTransactions.length > 0
-          ? await saveImportedTransactions(genericTransactions, genericInvalidCount)
-          : {
-            successCount: 0,
-            skippedCount: genericInvalidCount,
-            createdCategories: [],
-            restoredCategories: []
+        // 合并凌苍格式与通用格式，通过一次原子写入落盘
+        await window.CoinFlowCategories.init();
+        const plan = genericTransactions.length > 0
+          ? window.CoinFlowCategories.planCategoryMap(genericTransactions.map(tx => tx.categoryName))
+          : { keysByName: {}, createdCategories: [], restoredCategories: [] };
+        const fallbackEntry = window.CoinFlowCategories.getCategoryEntries()[0];
+        const fallbackKey = fallbackEntry ? fallbackEntry[0] : '';
+
+        const mappedGeneric = genericTransactions.map(tx => {
+          const normalizedName = window.CoinFlowCategories.normalizeName(tx.categoryName);
+          const categoryKey = plan.keysByName[normalizedName] || fallbackKey;
+          return {
+            amount: tx.amount,
+            category: categoryKey,
+            note: tx.note || normalizedName,
+            date: tx.date
           };
+        });
+
+        const combinedTransactions = legacyTransactions.concat(mappedGeneric);
+        const saved = combinedTransactions.length > 0 || plan.createdCategories.length > 0 || plan.restoredCategories.length > 0
+          ? await window.CoinFlowDB.applyImportBatch({
+            categories: plan.restoredCategories.concat(plan.createdCategories),
+            transactions: combinedTransactions
+          })
+          : [];
+        if (genericTransactions.length > 0) {
+          window.CoinFlowCategories.applyCategoryPlan(plan);
+        }
 
         resolve({
-          successCount: legacySaved.length + genericSaved.successCount,
-          skippedCount: (legacySaved.skippedCount || 0) + genericSaved.skippedCount,
+          successCount: saved.length,
+          skippedCount: genericInvalidCount + (saved.skippedCount || 0),
           sheetsCount: legacySheetsProcessed + genericSheetsProcessed,
           importType: legacyTransactions.length > 0
             ? (genericTransactions.length > 0 ? 'mixed' : 'legacy-excel')
             : 'generic',
-          createdCategoryCount: genericSaved.createdCategories.length,
-          createdCategories: genericSaved.createdCategories,
-          restoredCategoryCount: genericSaved.restoredCategories.length,
-          restoredCategories: genericSaved.restoredCategories
+          createdCategoryCount: plan.createdCategories.length,
+          createdCategories: plan.createdCategories,
+          restoredCategoryCount: plan.restoredCategories.length,
+          restoredCategories: plan.restoredCategories,
+          savedTransactions: saved
         });
       } catch (err) {
         reject(err);
@@ -534,7 +531,8 @@ function importFromCSV(file) {
               createdCategoryCount: saved.createdCategories.length,
               createdCategories: saved.createdCategories,
               restoredCategoryCount: saved.restoredCategories.length,
-              restoredCategories: saved.restoredCategories
+              restoredCategories: saved.restoredCategories,
+              savedTransactions: saved.savedTransactions
             });
             return;
           }
@@ -599,11 +597,16 @@ function importFromCSV(file) {
           const merchant = colIndices.merchant !== -1 ? row[colIndices.merchant] : '';
           const note = colIndices.note !== -1 ? row[colIndices.note] : '';
           
-          let matchedCategory = 'shopping';
+          const visibleEntries = window.CoinFlowCategories.getCategoryEntries();
+          const fallbackCategory = visibleEntries.some(([k]) => k === 'shopping')
+            ? 'shopping'
+            : (visibleEntries[0] ? visibleEntries[0][0] : 'food');
+          let matchedCategory = fallbackCategory;
           let found = false;
           const searchStr = (merchant + ' ' + note).toLowerCase();
           
           for (const [catKey, catKeywords] of Object.entries(keywords)) {
+            if (!visibleEntries.some(([k]) => k === catKey)) continue;
             for (const kw of catKeywords) {
               if (searchStr.includes(kw.toLowerCase())) {
                 matchedCategory = catKey;
@@ -622,21 +625,21 @@ function importFromCSV(file) {
           });
         }
         
-        let successCount = 0;
+        let saved = [];
         if (allTransactions.length > 0) {
-          const saved = await window.CoinFlowDB.addTransactions(allTransactions);
-          successCount = saved.length;
+          saved = await window.CoinFlowDB.addTransactions(allTransactions);
         }
 
         resolve({
-          successCount,
-          skippedCount: allTransactions.length - successCount,
+          successCount: saved.length,
+          skippedCount: allTransactions.length - saved.length,
           sheetsCount: 1,
           importType: 'alipay-csv',
           createdCategoryCount: 0,
           createdCategories: [],
           restoredCategoryCount: 0,
-          restoredCategories: []
+          restoredCategories: [],
+          savedTransactions: saved
         });
       } catch (err) {
         reject(err);

@@ -1,7 +1,5 @@
-// CoinFlow category management modal.
+// CoinFlow category management panel (hosted inside unified Settings Center modal).
 (function() {
-  const modal = document.getElementById('modal-category-settings');
-  const btnClose = document.getElementById('btn-close-category-modal');
   const listEl = document.getElementById('category-manager-list');
   const form = document.getElementById('form-category-settings');
   const keyInput = document.getElementById('category-edit-key');
@@ -22,25 +20,21 @@
   let nameMatchTimer = null;
 
   function init() {
-    if (initialized || !modal || !form) return;
+    if (initialized || !form) return;
 
     document.querySelectorAll('[data-open-categories]').forEach(button => {
       button.addEventListener('click', openModal);
     });
 
-    btnClose.addEventListener('click', closeModal);
     btnReset.addEventListener('click', resetEditor);
     btnDelete.addEventListener('click', deleteSelectedCategory);
     form.addEventListener('submit', saveCategory);
 
     emojiInput.addEventListener('input', () => {
-      // 图标被清空时视为「未自定义」,允许后续根据名称自动补全;有内容才锁定为手动。
       emojiTouched = emojiInput.value.trim() !== '';
       updatePreview();
     });
     emojiInput.addEventListener('blur', () => {
-      // 输入框不再用 maxlength 限长（UTF-16 码元计数会切碎组合 emoji），
-      // blur 时按 grapheme cluster 归一化，让用户看到实际会存入的图标。
       if (typeof window.CoinFlowCategories.normalizeEmoji !== 'function') return;
       const normalized = window.CoinFlowCategories.normalizeEmoji(emojiInput.value, '');
       if (normalized && normalized !== emojiInput.value) {
@@ -57,7 +51,6 @@
     initialized = true;
   }
 
-  // 仅在「新增分类」且用户尚未手动改过图标/颜色时,根据分类名称自动匹配 emoji 与配色。
   function scheduleNameMatch() {
     if (nameMatchTimer) clearTimeout(nameMatchTimer);
     nameMatchTimer = setTimeout(applyNameMatch, 120);
@@ -65,7 +58,7 @@
 
   function applyNameMatch() {
     nameMatchTimer = null;
-    if (selectedKey) return; // 编辑已有分类时不自动改写其图标
+    if (selectedKey) return;
     if (emojiTouched && colorTouched) return;
 
     const name = nameInput.value.trim();
@@ -90,19 +83,23 @@
     applyNameMatch();
   }
 
-  async function openModal() {
-    window.CoinFlowUtils.triggerHaptic('light');
-    window.CoinFlowUtils.openModal(modal);
+  async function refresh() {
     try {
       await window.CoinFlowCategories.init();
     } catch (error) {
-      // init 失败不应把整段 openModal 变成 unhandled rejection；
-      // 弹窗照常打开并提示，用户可关闭重试（init 已可重试）。
       console.error('分类数据初始化失败:', error);
-      window.CoinFlowUtils.showToast('分类数据加载失败，请关闭后重试', 'error');
+      window.CoinFlowUtils.showToast('分类数据加载失败，请重试', 'error');
     }
     resetEditor();
     await renderList();
+  }
+
+  async function openModal() {
+    if (window.CoinFlowSettings && typeof window.CoinFlowSettings.open === 'function') {
+      window.CoinFlowSettings.open('categories');
+    } else {
+      await refresh();
+    }
   }
 
   function closeModal() {
@@ -110,10 +107,13 @@
       clearTimeout(nameMatchTimer);
       nameMatchTimer = null;
     }
-    window.CoinFlowUtils.closeModal(modal);
+    if (window.CoinFlowSettings && typeof window.CoinFlowSettings.close === 'function') {
+      window.CoinFlowSettings.close();
+    }
   }
 
   async function renderList() {
+    if (!listEl) return;
     const categories = window.CoinFlowCategories.getCategoryList();
     const usageMap = await window.CoinFlowDB.getCategoryUsageCounts(categories.map(cat => cat.key));
 
@@ -160,7 +160,6 @@
     colorInput.value = cat.color;
     editorTitle.textContent = '编辑分类';
     btnDelete.disabled = false;
-
     btnDelete.textContent = '删除';
 
     updatePreview();
@@ -203,8 +202,6 @@
   function setSaving(nextSaving) {
     saving = nextSaving;
     btnSave.disabled = nextSaving;
-    // 「新建」按钮保持可用：异步保存/删除期间用户点击新建的意图不能被吞掉，
-    // 否则删除完成后的兜底 reset 会清掉用户已经开始输入的新分类内容。
     btnDelete.disabled = nextSaving || !selectedKey;
     btnSave.textContent = nextSaving ? '保存中...' : '保存分类';
   }
@@ -231,7 +228,6 @@
         selectedKey = created.key;
         window.CoinFlowUtils.showToast(created.restored ? '分类已恢复' : '分类已创建', 'success');
       }
-      window.CoinFlowUtils.triggerHaptic('success');
       window.CoinFlowUtils.events.emit('categoriesChanged');
       window.CoinFlowUtils.events.emit('dataChanged');
       await renderList();
@@ -249,7 +245,6 @@
     const keyBeingDeleted = selectedKey;
     const cat = window.CoinFlowCategories.getCategory(keyBeingDeleted);
 
-    // 与账单删除一致走二次确认；删除会连带移除该分类预算，历史账单保留原名。
     let usedCount = 0;
     try {
       const usageMap = await window.CoinFlowDB.getCategoryUsageCounts([keyBeingDeleted]);
@@ -272,11 +267,8 @@
         ? `分类已删除，${result.usedCount} 笔历史账单已保留`
         : '分类已删除';
       window.CoinFlowUtils.showToast(message, 'success');
-      window.CoinFlowUtils.triggerHaptic('success');
       window.CoinFlowUtils.events.emit('categoriesChanged');
       window.CoinFlowUtils.events.emit('dataChanged');
-      // 仅当编辑器仍停留在被删分类时才重置；删除进行中用户可能已点了「新建」
-      // 并开始输入，此时不能把用户输入清掉。
       if (selectedKey === keyBeingDeleted) {
         resetEditor();
       }
@@ -291,6 +283,7 @@
 
   window.CoinFlowCategoryManager = {
     init,
+    refresh,
     open: openModal,
     close: closeModal
   };

@@ -1,21 +1,21 @@
 // Chart.js 4.x 图表配置与封装
 // 所有的图表主题均采用 CoinFlow 的深色磨砂玻璃与橙金视觉风格
 
-const CHART_FONT_FAMILY = "Inter, 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+const CHART_FONT_FAMILY = "'Plus Jakarta Sans', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
 
 // 设置 Chart.js 默认全局样式
 if (window.Chart) {
-  window.Chart.defaults.color = 'rgba(255, 255, 255, 0.6)';
+  window.Chart.defaults.color = 'rgba(226, 232, 240, 0.65)';
   window.Chart.defaults.font.family = CHART_FONT_FAMILY;
   window.Chart.defaults.font.size = 11;
   window.Chart.defaults.responsive = true;
   window.Chart.defaults.maintainAspectRatio = false;
   
   // 调整 Tooltip 的默认样式
-  window.Chart.defaults.plugins.tooltip.backgroundColor = 'rgba(15, 15, 25, 0.9)';
-  window.Chart.defaults.plugins.tooltip.titleColor = '#fff';
-  window.Chart.defaults.plugins.tooltip.bodyColor = 'rgba(255, 255, 255, 0.8)';
-  window.Chart.defaults.plugins.tooltip.borderColor = 'rgba(255, 255, 255, 0.1)';
+  window.Chart.defaults.plugins.tooltip.backgroundColor = 'rgba(15, 19, 28, 0.94)';
+  window.Chart.defaults.plugins.tooltip.titleColor = '#f8fafc';
+  window.Chart.defaults.plugins.tooltip.bodyColor = 'rgba(226, 232, 240, 0.85)';
+  window.Chart.defaults.plugins.tooltip.borderColor = 'rgba(255, 255, 255, 0.08)';
   window.Chart.defaults.plugins.tooltip.borderWidth = 1;
   window.Chart.defaults.plugins.tooltip.cornerRadius = 8;
   window.Chart.defaults.plugins.tooltip.padding = 10;
@@ -24,9 +24,12 @@ if (window.Chart) {
 const chartRegistry = new WeakMap();
 let resizeAllFrame = 0;
 
-// 老旧/低配设备或系统「减少动态」时，关闭图表入场动画以保流畅
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
 function chartsLite() {
-  return Boolean(window.CoinFlowPerf && (window.CoinFlowPerf.isLite() || window.CoinFlowPerf.prefersReducedMotion()));
+  return prefersReducedMotion();
 }
 
 function getChart(canvas) {

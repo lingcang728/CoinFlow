@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld('coinflowUpdater', {
   check() {
     return ipcRenderer.invoke('coinflow:check-update');
   },
+  getStatus() {
+    return ipcRenderer.invoke('coinflow:get-update-status');
+  },
   quitAndInstall() {
     return ipcRenderer.invoke('coinflow:quit-and-install');
   },

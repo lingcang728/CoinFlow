@@ -22,6 +22,8 @@ Thumbs.db
 
 # Local test data
 *.xlsx.tmp
+.coinflow-dev-ledger.json
+.playwright-cli/
 
 # Desktop build output
 release/

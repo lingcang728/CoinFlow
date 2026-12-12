@@ -149,21 +149,13 @@
 
       // 绑定点击详情
       cell.onclick = () => {
-        window.CoinFlowUtils.triggerHaptic('light');
-
-        // 突出选中态
         heatmapContainer.querySelectorAll('.heatmap-cell').forEach(c => {
           c.classList.remove('heatmap-selected');
           c.setAttribute('aria-pressed', 'false');
         });
         cell.classList.add('heatmap-selected');
         cell.setAttribute('aria-pressed', 'true');
-        
-        // 显示文本
-        const formattedMonth = String(month).padStart(2, '0');
-        const formattedDay = String(day).padStart(2, '0');
-        const dateStr = `${year}-${formattedMonth}-${formattedDay}`;
-        
+
         if (spent > 0) {
           heatmapDetailText.innerHTML = `<span style="color:#fff; font-weight:600;">${month}月${day}日</span> 消费支出了 <strong style="color:var(--primary-gold); font-size:14px; margin-left:4px;">¥${spent.toFixed(2)}</strong>`;
         } else {
@@ -263,16 +255,7 @@
   }
 
   function getStatsCategoryEntries(stats) {
-    const entries = window.CoinFlowCategories.getCategoryEntries();
-    const seen = new Set(entries.map(([key]) => key));
-    Object.keys(stats.categorySpent || {}).forEach(key => {
-      const spent = stats.categorySpent[key] || 0;
-      if (!seen.has(key) && spent > 0) {
-        entries.push([key, window.CoinFlowCategories.getCategory(key)]);
-        seen.add(key);
-      }
-    });
-    return entries;
+    return window.CoinFlowCategories.getStatsCategoryEntries(stats);
   }
 
   // 暴露组件 API

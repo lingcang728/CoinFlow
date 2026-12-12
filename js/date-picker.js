@@ -1,280 +1,333 @@
-// CoinFlow dark themed date picker. Stores values as YYYY-MM-DD.
-(function() {
-  const instances = new WeakMap();
-  let openInstance = null;
+/**
+ * CoinFlow iOS 26 Wheel Date Picker
+ * Replaces the calendar grid with a silky 3-column Year / Month / Day drum wheel.
+ */
+(function () {
+    let activePicker = null;
+    const instancesByInput = new WeakMap();
 
-  function pad(value) {
-    return String(value).padStart(2, '0');
-  }
-
-  function toDateString(date) {
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-  }
-
-  function parseDate(value) {
-    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      return new Date();
-    }
-    const parsed = new Date(`${value}T00:00:00`);
-    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-  }
-
-  function monthLabel(date) {
-    return `${date.getFullYear()}年${pad(date.getMonth() + 1)}月`;
-  }
-
-  function displayLabel(value) {
-    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      return '选择日期';
-    }
-    const date = parseDate(value);
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-  }
-
-  function sameDay(a, b) {
-    return a && b &&
-      a.getFullYear() === b.getFullYear() &&
-      a.getMonth() === b.getMonth() &&
-      a.getDate() === b.getDate();
-  }
-
-  function getButtonFromEvent(event) {
-    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-    const pathButton = path.find(node => node instanceof HTMLElement && node.tagName === 'BUTTON');
-    if (pathButton) return pathButton;
-
-    const target = event.target;
-    return target instanceof HTMLElement ? target.closest('button') : null;
-  }
-
-  function eventCameFromElement(event, element) {
-    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-    if (path.includes(element)) return true;
-
-    const target = event.target;
-    return target instanceof Node && element.contains(target);
-  }
-
-  function buildInstance(input, options = {}) {
-    const trigger = options.trigger || input.nextElementSibling;
-    if (!trigger) {
-      throw new Error('Date picker trigger is missing');
+    function pad(n) {
+        return String(n).padStart(2, '0');
     }
 
-    const labelEl = trigger.querySelector('[data-date-label]') || trigger;
-    const popover = document.createElement('div');
-    popover.className = 'date-picker-popover';
-    popover.hidden = true;
-    popover.setAttribute('role', 'dialog');
-    popover.setAttribute('aria-label', '选择日期');
-
-    let selectedDate = parseDate(input.value || window.CoinFlowUtils.getTodayDateString());
-    let viewDate = new Date(selectedDate);
-
-    if (!input.value) {
-      input.value = toDateString(selectedDate);
+    function toDateString(year, month, day) {
+        return `${year}-${pad(month)}-${pad(day)}`;
     }
 
-    function updateLabel() {
-      labelEl.textContent = displayLabel(input.value);
+    function parseDate(str) {
+        if (!str || !/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+            const now = new Date();
+            return {
+                year: now.getFullYear(),
+                month: now.getMonth() + 1,
+                day: now.getDate(),
+            };
+        }
+        const [year, month, day] = str.split('-').map(Number);
+        return { year, month, day };
     }
 
-    function close() {
-      const focusInside = popover.contains(document.activeElement);
-      popover.hidden = true;
-      trigger.setAttribute('aria-expanded', 'false');
-      if (openInstance === instance) {
-        openInstance = null;
-      }
-      // 焦点不能随弹层 hidden 丢到 body：还原到触发按钮
-      if (focusInside) {
-        trigger.focus({ preventScroll: true });
-      }
+    function getDaysInMonth(year, month) {
+        return new Date(year, month, 0).getDate();
     }
 
-    function open() {
-      if (openInstance && openInstance !== instance) {
-        openInstance.close();
-      }
-      openInstance = instance;
-      selectedDate = parseDate(input.value);
-      viewDate = new Date(selectedDate);
-      render();
-      popover.hidden = false;
-      trigger.setAttribute('aria-expanded', 'true');
+    function buildYearItems(centerYear) {
+        const nowYear = new Date().getFullYear();
+        const start = Math.min(nowYear - 6, centerYear - 3);
+        const end = Math.max(nowYear + 2, centerYear + 2);
+        const items = [];
+        for (let y = start; y <= end; y++) {
+            items.push({ value: String(y), label: `${y}年` });
+        }
+        return items;
     }
 
-    function toggle() {
-      if (popover.hidden) open();
-      else close();
+    function buildMonthItems() {
+        const items = [];
+        for (let m = 1; m <= 12; m++) {
+            items.push({ value: String(m), label: `${m}月` });
+        }
+        return items;
     }
 
-    function selectDate(date) {
-      selectedDate = date;
-      input.value = toDateString(date);
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      updateLabel();
-      close();
+    function buildDayItems(year, month) {
+        const count = getDaysInMonth(year, month);
+        const items = [];
+        for (let d = 1; d <= count; d++) {
+            items.push({ value: String(d), label: `${d}日` });
+        }
+        return items;
     }
 
-    function changeMonth(delta) {
-      viewDate = new Date(viewDate.getFullYear(), viewDate.getMonth() + delta, 1);
-      render();
-    }
+    function attach(input, options = {}) {
+        if (!input) return null;
+        if (instancesByInput.has(input)) {
+            const existing = instancesByInput.get(input);
+            existing.updateLabel();
+            return existing;
+        }
+        const trigger = options.trigger || input.parentElement?.querySelector('.date-trigger-btn, .date-field');
+        if (!trigger) return null;
 
-    function render() {
-      const year = viewDate.getFullYear();
-      const month = viewDate.getMonth();
-      const firstDay = new Date(year, month, 1);
-      const daysInMonth = new Date(year, month + 1, 0).getDate();
-      const previousMonthDays = new Date(year, month, 0).getDate();
-      const startOffset = firstDay.getDay() === 0 ? 6 : firstDay.getDay() - 1;
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+        const labelEl = trigger.querySelector('[data-date-label], .date-trigger-value') || trigger;
+        const popover = document.createElement('div');
+        popover.className = 'wheel-popover date-wheel-popover date-picker-popover glass-surface';
+        popover.setAttribute('role', 'dialog');
+        popover.setAttribute('aria-label', '选择消费日期');
+        popover.hidden = true;
+        document.body.appendChild(popover);
 
-      let cells = '';
-      for (let i = 0; i < 42; i++) {
-        const dayNumber = i - startOffset + 1;
-        let cellDate;
-        let muted = false;
+        const initial = parseDate(input.value);
+        let draftYear = initial.year;
+        let draftMonth = initial.month;
+        let draftDay = initial.day;
 
-        if (dayNumber < 1) {
-          cellDate = new Date(year, month - 1, previousMonthDays + dayNumber);
-          muted = true;
-        } else if (dayNumber > daysInMonth) {
-          cellDate = new Date(year, month + 1, dayNumber - daysInMonth);
-          muted = true;
-        } else {
-          cellDate = new Date(year, month, dayNumber);
+        let yearCol = null;
+        let monthCol = null;
+        let dayCol = null;
+        let previewLabel = null;
+        let built = false;
+
+        function updatePreview() {
+            if (!previewLabel) return;
+            const today = parseDate('');
+            const isToday =
+                draftYear === today.year && draftMonth === today.month && draftDay === today.day;
+            previewLabel.textContent = `${draftYear}年${pad(draftMonth)}月${pad(draftDay)}日${isToday ? ' · 今天' : ''}`;
         }
 
-        const classes = [
-          'date-picker-day',
-          muted ? 'is-muted' : '',
-          sameDay(cellDate, selectedDate) ? 'is-selected' : '',
-          sameDay(cellDate, today) ? 'is-today' : ''
-        ].filter(Boolean).join(' ');
+        function commitDraft({ closeAfter = false } = {}) {
+            const maxDay = getDaysInMonth(draftYear, draftMonth);
+            draftDay = Math.min(draftDay, maxDay);
+            const nextVal = toDateString(draftYear, draftMonth, draftDay);
+            if (input.value !== nextVal) {
+                input.value = nextVal;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            updateLabel();
+            if (closeAfter) close();
+        }
 
-        const dateStr = toDateString(cellDate);
-        const ariaLabel = `${cellDate.getFullYear()}年${cellDate.getMonth() + 1}月${cellDate.getDate()}日`;
-        const isRovingStop = !muted && cellDate.getDate() === viewDate.getDate();
-        const selectedAttr = sameDay(cellDate, selectedDate) ? 'true' : 'false';
-        const todayAttr = sameDay(cellDate, today) ? ' aria-current="date"' : '';
-        cells += `<button type="button" role="option" class="${classes}" data-date="${dateStr}" aria-selected="${selectedAttr}"${todayAttr} aria-label="${ariaLabel}" tabindex="${isRovingStop ? '0' : '-1'}">${cellDate.getDate()}</button>`;
-      }
+        function ensureBuilt() {
+            if (built) return;
+            built = true;
 
-      popover.innerHTML = `
-        <div class="date-picker-header">
-          <button type="button" class="icon-button date-picker-prev" aria-label="上个月">‹</button>
-          <span class="date-picker-month">${monthLabel(viewDate)}</span>
-          <button type="button" class="icon-button date-picker-next" aria-label="下个月">›</button>
-        </div>
-        <div class="date-picker-weekdays" aria-hidden="true">
-          <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
-        </div>
-        <div class="date-picker-grid" role="listbox" aria-label="日期">${cells}</div>
-        <div class="date-picker-footer">
-          <button type="button" class="text-button date-picker-clear">清除</button>
-          <button type="button" class="text-button date-picker-today">今天</button>
-        </div>
-      `;
-    }
+            const Wheel = window.CoinFlowWheelPicker;
 
-    // 方向键在日历格间移动（roving tabindex），跨越当前视图月份时自动翻页
-    popover.addEventListener('keydown', (event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement) || !target.classList.contains('date-picker-day')) return;
-      const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
-      if (!(event.key in moves)) return;
-      event.preventDefault();
-      const base = parseDate(target.dataset.date);
-      const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + moves[event.key]);
-      const nextStr = toDateString(next);
-      let nextBtn = popover.querySelector(`.date-picker-day[data-date="${nextStr}"]`);
-      if (!nextBtn) {
-        viewDate = new Date(next.getFullYear(), next.getMonth(), 1);
-        render();
-        nextBtn = popover.querySelector(`.date-picker-day[data-date="${nextStr}"]`);
-      }
-      if (nextBtn) {
-        popover.querySelectorAll('.date-picker-day[tabindex="0"]').forEach(btn => {
-          btn.setAttribute('tabindex', '-1');
+            const header = document.createElement('div');
+            header.className = 'wheel-popover-header';
+            const title = document.createElement('span');
+            title.className = 'wheel-popover-title';
+            title.textContent = '选择日期';
+            previewLabel = document.createElement('span');
+            previewLabel.className = 'wheel-popover-preview';
+            header.appendChild(title);
+            header.appendChild(previewLabel);
+
+            yearCol = Wheel.createColumn({
+                items: buildYearItems(draftYear),
+                value: String(draftYear),
+                ariaLabel: '选择年份',
+                className: 'wheel-col-year',
+                onChange(val) {
+                    draftYear = Number(val);
+                    const maxDay = getDaysInMonth(draftYear, draftMonth);
+                    if (draftDay > maxDay) draftDay = maxDay;
+                    dayCol.setItems(buildDayItems(draftYear, draftMonth), String(draftDay), { silent: true });
+                    updatePreview();
+                    commitDraft({ closeAfter: false });
+                },
+            });
+
+            monthCol = Wheel.createColumn({
+                items: buildMonthItems(),
+                value: String(draftMonth),
+                ariaLabel: '选择月份',
+                className: 'wheel-col-month',
+                onChange(val) {
+                    draftMonth = Number(val);
+                    const maxDay = getDaysInMonth(draftYear, draftMonth);
+                    if (draftDay > maxDay) draftDay = maxDay;
+                    dayCol.setItems(buildDayItems(draftYear, draftMonth), String(draftDay), { silent: true });
+                    updatePreview();
+                    commitDraft({ closeAfter: false });
+                },
+            });
+
+            dayCol = Wheel.createColumn({
+                items: buildDayItems(draftYear, draftMonth),
+                value: String(draftDay),
+                ariaLabel: '选择日期',
+                className: 'wheel-col-day',
+                onChange(val) {
+                    draftDay = Number(val);
+                    updatePreview();
+                    commitDraft({ closeAfter: false });
+                },
+                onCommit() {
+                    commitDraft({ closeAfter: true });
+                },
+            });
+
+            const wheelGroup = Wheel.createWheelGroup([yearCol, monthCol, dayCol]);
+
+            const footer = document.createElement('div');
+            footer.className = 'wheel-popover-footer';
+
+            const todayBtn = document.createElement('button');
+            todayBtn.type = 'button';
+            todayBtn.className = 'wheel-footer-btn';
+            todayBtn.textContent = '回到今天';
+            todayBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const now = parseDate('');
+                draftYear = now.year;
+                draftMonth = now.month;
+                draftDay = now.day;
+                yearCol.setItems(buildYearItems(draftYear), String(draftYear), { silent: true });
+                monthCol.setValue(String(draftMonth), { silent: true, smooth: true });
+                dayCol.setItems(buildDayItems(draftYear, draftMonth), String(draftDay), { silent: true });
+                updatePreview();
+                commitDraft({ closeAfter: true });
+            });
+
+            const doneBtn = document.createElement('button');
+            doneBtn.type = 'button';
+            doneBtn.className = 'wheel-footer-btn primary';
+            doneBtn.textContent = '完成';
+            doneBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                commitDraft({ closeAfter: true });
+            });
+
+            footer.appendChild(todayBtn);
+            footer.appendChild(doneBtn);
+
+            popover.appendChild(header);
+            popover.appendChild(wheelGroup);
+            popover.appendChild(footer);
+        }
+
+        function updateLabel() {
+            const val = input.value;
+            labelEl.textContent = val || '选择日期';
+        }
+
+        function syncWheelsToInput() {
+            const parsed = parseDate(input.value);
+            draftYear = parsed.year;
+            draftMonth = parsed.month;
+            draftDay = parsed.day;
+            yearCol.setItems(buildYearItems(draftYear), String(draftYear), { silent: true });
+            monthCol.setValue(String(draftMonth), { silent: true, smooth: false });
+            dayCol.setItems(buildDayItems(draftYear, draftMonth), String(draftDay), { silent: true });
+            updatePreview();
+        }
+
+        function reposition() {
+            if (popover.hidden) return;
+            window.CoinFlowWheelPicker.positionPopover(popover, trigger, {
+                align: 'left',
+                margin: 12,
+                gap: 8,
+            });
+        }
+
+        function open() {
+            if (activePicker && activePicker !== instance) {
+                activePicker.close();
+            }
+            ensureBuilt();
+            syncWheelsToInput();
+            popover.hidden = false;
+            popover.classList.add('is-open');
+            trigger.setAttribute('aria-expanded', 'true');
+            activePicker = instance;
+
+            reposition();
+            yearCol.syncPosition();
+            monthCol.syncPosition();
+            dayCol.syncPosition();
+            window.requestAnimationFrame(() => {
+                reposition();
+                yearCol.syncPosition();
+                monthCol.syncPosition();
+                dayCol.syncPosition();
+            });
+        }
+
+        function close() {
+            if (popover.hidden) return;
+            popover.hidden = true;
+            popover.classList.remove('is-open');
+            trigger.setAttribute('aria-expanded', 'false');
+            if (activePicker === instance) {
+                activePicker = null;
+            }
+        }
+
+        trigger.setAttribute('aria-haspopup', 'dialog');
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (popover.hidden) open();
+            else close();
         });
-        nextBtn.setAttribute('tabindex', '0');
-        nextBtn.focus();
-      }
-    });
 
-    popover.addEventListener('click', (event) => {
-      const target = getButtonFromEvent(event);
-      if (!target || !popover.contains(target)) return;
-      event.stopPropagation();
+        popover.addEventListener('click', (e) => {
+            e.stopPropagation();
+        });
 
-      if (target.classList.contains('date-picker-prev')) {
-        changeMonth(-1);
-      } else if (target.classList.contains('date-picker-next')) {
-        changeMonth(1);
-      } else if (target.classList.contains('date-picker-day')) {
-        selectDate(parseDate(target.dataset.date));
-      } else if (target.classList.contains('date-picker-today')) {
-        selectDate(new Date());
-      } else if (target.classList.contains('date-picker-clear')) {
-        input.value = '';
-        input.dispatchEvent(new Event('change', { bubbles: true }));
+        input.addEventListener('change', updateLabel);
         updateLabel();
-        close();
-      }
-    });
 
-    trigger.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      toggle();
-    });
+        function destroy() {
+            close();
+            if (yearCol) yearCol.destroy();
+            if (monthCol) monthCol.destroy();
+            if (dayCol) dayCol.destroy();
+            popover.remove();
+            instancesByInput.delete(input);
+        }
 
-    trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.parentElement.appendChild(popover);
-    updateLabel();
-
-    const instance = { input, trigger, popover, open, close, render, updateLabel };
-    return instance;
-  }
-
-  document.addEventListener('click', (event) => {
-    if (!openInstance) return;
-    if (eventCameFromElement(event, openInstance.popover) || eventCameFromElement(event, openInstance.trigger)) return;
-    openInstance.close();
-  });
-
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && openInstance) {
-      // 阻止穿透：弹层开着时 Esc 只关弹层，不能顺带关掉 quick-add 面板/月份选择器
-      event.stopImmediatePropagation();
-      openInstance.close();
-    }
-  });
-
-  function attach(inputOrSelector, options = {}) {
-    const input = typeof inputOrSelector === 'string'
-      ? document.querySelector(inputOrSelector)
-      : inputOrSelector;
-
-    if (!input) return null;
-    if (instances.has(input)) {
-      const existing = instances.get(input);
-      existing.updateLabel();
-      return existing;
+        const instance = {
+            input,
+            trigger,
+            popover,
+            open,
+            close,
+            render: syncWheelsToInput,
+            updateLabel,
+            reposition,
+            destroy,
+        };
+        instancesByInput.set(input, instance);
+        return instance;
     }
 
-    const instance = buildInstance(input, options);
-    instances.set(input, instance);
-    return instance;
-  }
+    document.addEventListener('click', (e) => {
+        if (!activePicker) return;
+        if (activePicker.popover.contains(e.target) || activePicker.trigger.contains(e.target)) {
+            return;
+        }
+        activePicker.close();
+    });
 
-  window.CoinFlowDatePicker = {
-    attach,
-    toDateString,
-    parseDate
-  };
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && activePicker) {
+            e.stopPropagation();
+            activePicker.close();
+        }
+    });
+
+    window.addEventListener('resize', () => {
+        if (activePicker) activePicker.reposition();
+    });
+
+    window.CoinFlowDatePicker = {
+        attach,
+        toDateString,
+        parseDate,
+    };
 })();

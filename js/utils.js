@@ -112,25 +112,68 @@ function normalizeDateString(rawValue) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-// 智能震动反馈 (模拟 iOS Haptic Feedback)
-function triggerHaptic(type = 'light') {
-  if (!navigator.vibrate) return;
-  switch (type) {
-    case 'light':
-      navigator.vibrate(15);
-      break;
-    case 'medium':
-      navigator.vibrate(30);
-      break;
-    case 'success':
-      navigator.vibrate([30, 40, 30]);
-      break;
-    case 'warning':
-      navigator.vibrate([60, 50, 60]);
-      break;
-    case 'error':
-      navigator.vibrate([100, 50, 100, 50, 100]);
-      break;
+// 统一的金额输入绑定：保留光标位置、限制两位小数与最大位数
+function bindAmountInput(input) {
+  if (!input) return;
+  input.addEventListener('input', () => {
+    const cursorIndex = input.selectionStart === null ? input.value.length : input.selectionStart;
+    const normalized = normalizeAmountText(input.value, cursorIndex);
+    if (input.value === normalized.value) return;
+    input.value = normalized.value;
+    if (typeof input.setSelectionRange === 'function') {
+      input.setSelectionRange(normalized.cursor, normalized.cursor);
+    }
+  });
+  input.addEventListener('blur', () => {
+    const normalized = normalizeAmountForStorage(input.value);
+    if (!normalized) return;
+    input.value = normalized;
+  });
+}
+
+// 静默开发态卡顿与异常上报（仅本地 HTTP 开发服务器激活，Electron 打包版零开销）
+function reportDevDebug(type, message, extra = {}) {
+  if (window.coinflowLedger) return;
+  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+  try {
+    const payload = JSON.stringify({ type, message, ...extra });
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon('/api/debug/client-event', new Blob([payload], { type: 'application/json' }));
+    } else {
+      fetch('/api/debug/client-event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true
+      }).catch(() => {});
+    }
+  } catch {}
+}
+
+if (!window.coinflowLedger && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+  window.addEventListener('error', (event) => {
+    reportDevDebug('error', event.message || 'Uncaught error', {
+      meta: { filename: event.filename, lineno: event.lineno, colno: event.colno }
+    });
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    reportDevDebug('unhandledrejection', reason && reason.message ? reason.message : String(reason || 'Rejected'));
+  });
+  if (typeof PerformanceObserver === 'function') {
+    try {
+      const observer = new PerformanceObserver((list) => {
+        list.getEntries().forEach((entry) => {
+          if (entry.duration >= 80) {
+            reportDevDebug('longtask', `主线程阻塞 ${Math.round(entry.duration)}ms`, {
+              durationMs: Math.round(entry.duration),
+              meta: { name: entry.name }
+            });
+          }
+        });
+      });
+      observer.observe({ entryTypes: ['longtask'] });
+    } catch {}
   }
 }
 
@@ -319,8 +362,8 @@ document.addEventListener('keydown', (event) => {
   const top = modalStack[modalStack.length - 1];
   if (!top || !top.classList.contains('active')) return;
   if (event.key === 'Escape') {
-    // 弹窗内的日期弹层还开着时，交给 date-picker 自己的 Esc 处理只关弹层
-    if (top.querySelector('.date-picker-popover:not([hidden])')) return;
+    // 弹窗内的日期/类别滚轮弹层还开着时，先交给滚轮弹层自己的 Esc 处理
+    if (document.querySelector('.wheel-popover:not([hidden]), .date-picker-popover:not([hidden])')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     closeModal(top);
@@ -429,7 +472,8 @@ window.CoinFlowUtils = {
   normalizeAmountText,
   normalizeAmountForStorage,
   normalizeDateString,
-  triggerHaptic,
+  bindAmountInput,
+  reportDevDebug,
   events: coinFlowEvents,
   showToast,
   showConfirm,

@@ -277,7 +277,7 @@ async function runSmokeTest(mainWindow) {
   async function verifyStatisticsScroll() {
     return evaluateRenderer(`
       (() => {
-        const stack = document.querySelector('#page-statistics .desktop-page-stack');
+        const stack = document.querySelector('.desktop-content');
         if (!stack) {
           return { present: false, canScroll: false, scrolled: false };
         }
@@ -527,7 +527,7 @@ async function runSmokeTest(mainWindow) {
           transactionCount: stats.transactions.length,
           exportResults,
           chartReady: Boolean(window.Chart),
-          idbReady: Boolean(window.idb),
+          noteMemoryReady: Boolean(window.CoinFlowNoteMemory),
           xlsxReady: Boolean(window.XLSX)
         };
       })()
@@ -717,7 +717,7 @@ async function runSmokeTest(mainWindow) {
         const target = mayRecords.find(tx => String(tx.note || '').startsWith('Smoke realtime'));
         if (!target) return { found: false };
 
-        const firstRow = Array.from(document.querySelectorAll('.tx-item-row')).find(row => Number(row.dataset.id) === Number(target.id));
+        const firstRow = Array.from(document.querySelectorAll('#dashboard-ledger-list .ledger-row')).find(row => Number(row.dataset.id) === Number(target.id));
         if (!firstRow) return { found: true, firstRow: false };
         firstRow.click();
         await wait(180);
@@ -740,9 +740,9 @@ async function runSmokeTest(mainWindow) {
             window.CoinFlowState.currentYear === 2026 && window.CoinFlowState.currentMonth === 6;
         });
 
-        window.navigateToPage('transactions');
+        window.navigateToPage('dashboard');
         await wait(220);
-        const juneRow = Array.from(document.querySelectorAll('.tx-item-row')).find(row => Number(row.dataset.id) === Number(target.id));
+        const juneRow = Array.from(document.querySelectorAll('#dashboard-ledger-list .ledger-row')).find(row => Number(row.dataset.id) === Number(target.id));
         if (!juneRow) return { found: true, firstRow: true, firstModal: true, moved, juneRow: false };
         juneRow.click();
         await wait(180);
@@ -760,7 +760,7 @@ async function runSmokeTest(mainWindow) {
         });
 
         await wait(220);
-        const deleteRow = Array.from(document.querySelectorAll('.tx-item-row')).find(row => Number(row.dataset.id) === Number(target.id));
+        const deleteRow = Array.from(document.querySelectorAll('#dashboard-ledger-list .ledger-row')).find(row => Number(row.dataset.id) === Number(target.id));
         if (!deleteRow) return { found: true, moved, amountChanged, deleteRow: false };
         deleteRow.click();
         await wait(180);
@@ -834,16 +834,31 @@ async function runSmokeTest(mainWindow) {
 
     const remigrationSetup = await evaluateRenderer(`
       (async () => {
-        const db = await window.idb.openDB('CoinFlowDB', 2);
-        await db.clear('transactions');
-        await db.add('transactions', {
-          amount: 88.88,
-          category: 'shopping',
-          note: 'stale indexeddb smoke',
-          date: '2026-08-01',
-          createdAt: Date.now()
+        await new Promise((resolve, reject) => {
+          const req = window.indexedDB.open('CoinFlowDB', 2);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains('transactions')) {
+              db.createObjectStore('transactions', { keyPath: 'id', autoIncrement: true });
+            }
+          };
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('transactions', 'readwrite');
+            const store = tx.objectStore('transactions');
+            store.clear();
+            store.add({
+              amount: 88.88,
+              category: 'shopping',
+              note: 'stale indexeddb smoke',
+              date: '2026-08-01',
+              createdAt: Date.now()
+            });
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onerror = () => { db.close(); reject(tx.error); };
+          };
         });
-        db.close();
         await window.coinflowLedger.write({
           schemaVersion: 1,
           app: 'CoinFlow',
@@ -965,15 +980,25 @@ async function runSmokeTest(mainWindow) {
         const createdCategory = window.CoinFlowCategories.getCategoryList().find(cat => cat.name === '牛奶');
         const iconMatched = createdCategory && createdCategory.emoji === '🥛' && createdCategory.color.toUpperCase() === '#60A5FA';
 
+        const triggerAndConfirmDelete = async () => {
+          document.getElementById('btn-delete-category')?.click();
+          await waitUntil(() => {
+            const okBtn = document.querySelector('[data-confirm-ok]');
+            if (!okBtn) return false;
+            okBtn.click();
+            return true;
+          });
+        };
+
         await wait(120);
-        document.getElementById('btn-delete-category')?.click();
+        await triggerAndConfirmDelete();
         const removed = await waitUntil(() =>
           !window.CoinFlowCategories.getCategoryList().some(cat => cat.name === '牛奶')
         );
 
         clickCategoryRow('study');
         await wait(120);
-        document.getElementById('btn-delete-category')?.click();
+        await triggerAndConfirmDelete();
         const defaultDeleted = await waitUntil(() => !getActiveCategory('study'));
         const defaultTombstone = window.CoinFlowCategories.getCategory('study');
         const defaultDeletedMetadataPreserved = Boolean(defaultTombstone && defaultTombstone.deleted && defaultTombstone.name === '学习');
@@ -988,17 +1013,15 @@ async function runSmokeTest(mainWindow) {
         const drinksUsedBeforeDelete = await window.CoinFlowDB.countTransactionsByCategory('drinks');
         clickCategoryRow('drinks');
         await wait(120);
-        document.getElementById('btn-delete-category')?.click();
+        await triggerAndConfirmDelete();
         const usedCategoryDeleted = await waitUntil(() => !getActiveCategory('drinks'));
         const drinksTombstone = window.CoinFlowCategories.getCategory('drinks');
         const usedCategoryMetadataPreserved = Boolean(drinksTombstone && drinksTombstone.deleted && drinksTombstone.name === '奶茶零食');
         const drinksRecordsStillPresent = (await window.CoinFlowDB.countTransactionsByCategory('drinks')) === drinksUsedBeforeDelete && drinksUsedBeforeDelete > 0;
 
-        window.navigateToPage('transactions');
-        await wait(250);
-        const filterHasDeletedDrinks = Boolean(document.querySelector('#filter-categories-scroll [data-category="drinks"]'));
         window.navigateToPage('dashboard');
         await wait(250);
+        const filterHasDeletedDrinks = Boolean(document.querySelector('#dashboard-ledger-filters [data-category="drinks"]'));
         const ledgerShowsDeletedCategoryName = Array.from(document.querySelectorAll('.ledger-category'))
           .some(el => el.textContent.trim() === '奶茶零食');
 
@@ -1092,9 +1115,6 @@ async function runSmokeTest(mainWindow) {
     mark('capture-dashboard');
     await showPage('dashboard');
     result.screenshots.push(await captureFreshScreenshot('dashboard'));
-    mark('capture-transactions');
-    await showPage('transactions');
-    result.screenshots.push(await captureFreshScreenshot('transactions'));
     mark('capture-statistics');
     await showPage('statistics');
     result.screenshots.push(await captureFreshScreenshot('statistics'));
@@ -1140,6 +1160,9 @@ async function runSmokeTest(mainWindow) {
     mark('ledger-recovery-flow');
     result.ledgerRecoveryFlow = await verifyLedgerRecoveryFlow();
     result.rendererMessages = mainWindow.__coinflowRendererMessages;
+    if (Array.isArray(result.rendererMessages) && result.rendererMessages.length > 0) {
+      throw new Error(`Renderer emitted unexpected messages: ${JSON.stringify(result.rendererMessages)}`);
+    }
     const badLayout = result.layoutChecks.find(check =>
       check.horizontalOverflow ||
       check.activePages.length !== 1 ||

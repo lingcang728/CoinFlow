@@ -302,3 +302,13 @@
   - 主进程 `__coinflowRendererMessages` 无限累积修复（仅冒烟收集且封顶 500 条），适配 Electron 新版 `console-message` 事件签名。
 - 冒烟测试：渲染器加载超时 10s → 30s（冷启动误报）；删除流程适配应用内确认弹窗。
 - 验证：`npm run smoke:desktop` 全绿（含 `defaultRestored`、账本损坏恢复、六档分辨率零溢出、rendererMessages 为空）；CDP 实测删除确认弹窗后输入焦点正常、缩水快照/每日备份真实生成；看板截图确认圆环图/数字/光晕渲染正常且毛玻璃观感基本不变。
+
+## 2026-12-12 架构瘦身、智能记忆、性能重做与开发诊断（V1.1.9+）
+
+- **单路径账本与共享核心**：抽出 `js/ledger-core.js` 统一主进程、开发服务器与渲染层账本规范化/统计逻辑；彻底砍掉浏览器常驻 IndexedDB 双 CRUD 后端与 `vendor/idb`（Electron 首次启动仅保留零依赖原生 `indexedDB.open` 一次性只读迁移）；移除 `js/perf.js`、`css/style.css`、`sharp`、`scripts/generate-icons.js` 与残留图标。
+- **智能备注记忆**：新增 `js/note-memory.js`（时间衰减加权 `1 + 3 * exp(-daysAgo / 7)`），按分类自动置顶高频/近期备注并显示频次，快速记账与编辑弹窗均支持实时键盘联想（`↑`/`↓`/`Tab`/`Enter`/`Esc`）。
+- **一体化看板与现代 UI**：删除重复「最近记录」卡片、顶栏重复预算条与独立明细页，将搜索/筛选/排序/点击即编辑整合到看板右侧工作台；重写单一 `css/desktop.css`（仅保留 `[hidden]` 1 处 `!important`），新增侧边栏 GPU 滑动指示器与页面平滑切入动效，移除 60fps JS 数字滚动循环与多容器 `ResizeObserver` 风暴，彻底解决 150% DPI 缩放压扁问题。
+- **导入导出与更新修复**：修复导入跨月不切换、并发重复触发、空月导出、支付宝 CSV 硬编码回退、HTML 报告幽灵分类行，以及启动漏接 `coinflow:update-status` 与 `#btn-restart-install` 按钮常显问题。
+- **开发服务器卡顿排查**：升级 `scripts/dev-server.js` 提供 `/api/ledger`、事件循环延迟/内存/慢请求监控、客户端 Long Task 上报（`/api/debug/client-event`）与独立诊断页 `/debug`。
+- **单元测试与冒烟修正**：新增 `tests/core.test.js`（`node:test`），同步更新 `desktop/smoke.js` 选择器与分类删除二次确认点击，补齐 `rendererMessages` 零报错断言。
+

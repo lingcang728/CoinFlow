@@ -587,16 +587,6 @@
       font-size: 13px;
     }
 
-    /* 分类标签配色 */
-    .bg-food { background-color: rgba(255, 107, 107, 0.15); color: #FF6B6B; }
-    .bg-drinks { background-color: rgba(168, 85, 247, 0.15); color: #A855F7; }
-    .bg-transport { background-color: rgba(59, 130, 246, 0.15); color: #3B82F6; }
-    .bg-shopping { background-color: rgba(245, 158, 11, 0.15); color: #F59E0B; }
-    .bg-entertainment { background-color: rgba(236, 72, 153, 0.15); color: #EC4899; }
-    .bg-housing { background-color: rgba(16, 185, 129, 0.15); color: #10B981; }
-    .bg-social { background-color: rgba(6, 182, 212, 0.15); color: #06B6D4; }
-    .bg-study { background-color: rgba(139, 92, 246, 0.15); color: #8B5CF6; }
-
     /* 页脚 */
     footer {
       text-align: center;
@@ -759,23 +749,7 @@
   }
 
   function getReportCategoryEntries(stats) {
-    const entries = window.CoinFlowCategories.getCategoryEntries();
-    const seen = new Set(entries.map(([key]) => key));
-    Object.keys(stats.categorySpent || {}).forEach(key => {
-      const spent = stats.categorySpent[key] || 0;
-      if (!seen.has(key) && spent > 0) {
-        entries.push([key, window.CoinFlowCategories.getCategory(key)]);
-        seen.add(key);
-      }
-    });
-    Object.keys(stats.categoryBudgets || {}).forEach(key => {
-      const category = window.CoinFlowCategories.getCategory(key);
-      if (!seen.has(key) && !category.deleted) {
-        entries.push([key, category]);
-        seen.add(key);
-      }
-    });
-    return entries.filter(([key, cat]) => {
+    return window.CoinFlowCategories.getStatsCategoryEntries(stats).filter(([key, cat]) => {
       const spent = stats.categorySpent[key] || 0;
       const budget = stats.categoryBudgets[key] || 0;
       return !cat.deleted || spent > 0 || budget > 0;

@@ -2,7 +2,6 @@ Vendored browser runtime files for the offline desktop build.
 
 | File | Source | SHA256 |
 | --- | --- | --- |
-| `idb/idb.umd.js` | `idb@8.0.3` — <https://registry.npmjs.org/idb/-/idb-8.0.3.tgz> → `build/umd.js` | `ff4b3763d5b8e7981f606cb3d46df37ac5b7fc1d4b4eca34da129b47219edd59` |
 | `chartjs/chart.umd.min.js` | `chart.js@4.5.1` — <https://registry.npmjs.org/chart.js/-/chart.js-4.5.1.tgz> → `dist/chart.umd.min.js` | `48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a` |
 | `xlsx/xlsx.full.min.js` | SheetJS `xlsx@0.20.3` — <https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz> → `package/dist/xlsx.full.min.js` | `cc015130aa8521e7f088f88898eba949ccdcbfb38df0bd129b44b7273c3a6f41` |
 

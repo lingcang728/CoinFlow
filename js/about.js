@@ -1,23 +1,20 @@
-// CoinFlow「关于」面板：显示版本号并驱动自动更新（检查 / 下载 / 重启安装）。
+// CoinFlow「关于」面板：显示版本号并驱动自动更新（托管在统一设置中心内）
 (function() {
-  const modal = document.getElementById('modal-about');
-  const btnClose = document.getElementById('btn-close-about-modal');
   const versionEl = document.getElementById('about-version');
   const btnCheck = document.getElementById('btn-check-update');
   const statusEl = document.getElementById('about-update-status');
   const btnRestart = document.getElementById('btn-restart-install');
-  const perfSelect = document.getElementById('about-perf-mode');
+  const settingsTriggerBtn = document.getElementById('btn-open-settings');
 
   let hasInitialized = false;
   let versionLoaded = false;
   let checking = false;
 
-  const updater = window.coinflowUpdater;       // 仅打包版存在
-  const desktop = window.coinflowDesktop;        // 仅 Electron 存在
+  const updater = window.coinflowUpdater;
+  const desktop = window.coinflowDesktop;
 
   function setStatus(text) {
     if (!statusEl) return;
-    // 兜底：万一收到异常长的原始错误串，截断并去掉换行，避免撑爆状态栏。
     let value = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
     if (value.length > 80) value = `${value.slice(0, 80)}…`;
     statusEl.textContent = value;
@@ -38,7 +35,7 @@
         const info = await desktop.getAppInfo();
         versionEl.textContent = info && info.version ? info.version : '未知';
         versionLoaded = true;
-      } catch (error) {
+      } catch {
         versionEl.textContent = '未知';
       }
     } else {
@@ -55,15 +52,18 @@
         setStatus('正在检查更新…');
         break;
       case 'available':
+        setChecking(true);
         setStatus(`发现新版本 ${payload.version || ''}，正在下载…`);
         break;
       case 'downloading':
+        setChecking(true);
         setStatus(`正在下载更新… ${payload.percent || 0}%`);
         break;
       case 'downloaded':
         setChecking(false);
         setStatus(`新版本 ${payload.version || ''} 已下载完成`);
         if (btnRestart) btnRestart.hidden = false;
+        if (settingsTriggerBtn) settingsTriggerBtn.classList.add('has-update');
         break;
       case 'latest':
         setChecking(false);
@@ -78,9 +78,16 @@
     }
   }
 
+  async function syncInitialStatus() {
+    if (!updater || typeof updater.getStatus !== 'function') return;
+    try {
+      const current = await updater.getStatus();
+      if (current) handleStatus(current);
+    } catch {}
+  }
+
   async function onCheckClick() {
     if (checking) return;
-    if (btnRestart) btnRestart.hidden = true;
 
     if (!updater || typeof updater.check !== 'function') {
       setStatus('当前为开发模式，无法在线检查更新');
@@ -91,15 +98,20 @@
     setStatus('正在检查更新…');
     try {
       const result = await updater.check();
-      if (result && result.state === 'dev') {
+      if (!result) return;
+      if (result.state === 'dev') {
         setChecking(false);
         setStatus('开发模式：未打包，跳过在线更新');
-      } else if (result && result.state === 'error') {
+      } else if (result.state === 'error') {
         setChecking(false);
         setStatus(`检查更新失败：${result.message || '请稍后重试'}`);
+      } else if (result.state === 'downloaded' || result.state === 'downloading') {
+        handleStatus(result);
+      } else if (result.state === 'skipped') {
+        setChecking(false);
+        setStatus('更新正在后台处理中，请稍候…');
       }
-      // 其余进度由 onStatus 事件驱动
-    } catch (error) {
+    } catch {
       setChecking(false);
       setStatus('检查更新失败，请检查网络后重试');
     }
@@ -112,49 +124,38 @@
     }
   }
 
-  // 「渲染模式」三态开关：对应 CoinFlowPerf.setLite 的 自动/强制精简/强制完整
-  function syncPerfSelect() {
-    if (!perfSelect || !window.CoinFlowPerf) return;
-    let stored = null;
-    try {
-      stored = window.localStorage.getItem('coinflow:perf-lite');
-    } catch (e) { /* localStorage 不可用时按自动处理 */ }
-    perfSelect.value = stored === '1' ? 'lite' : stored === '0' ? 'full' : 'auto';
-  }
-
-  function onPerfModeChange() {
-    if (!perfSelect || !window.CoinFlowPerf) return;
-    const value = perfSelect.value;
-    window.CoinFlowPerf.setLite(value === 'lite' ? true : value === 'full' ? false : null);
-    const label = value === 'lite' ? '精简模式（已关闭模糊与动画）'
-      : value === 'full' ? '完整效果' : '自动检测';
-    window.CoinFlowUtils.showToast(`渲染模式已切换：${label}`, 'success');
-  }
-
   function init() {
     if (hasInitialized) return;
     hasInitialized = true;
 
-    if (btnClose) btnClose.addEventListener('click', close);
     if (btnCheck) btnCheck.addEventListener('click', onCheckClick);
     if (btnRestart) btnRestart.addEventListener('click', onRestartClick);
-    if (perfSelect) perfSelect.addEventListener('change', onPerfModeChange);
 
     if (updater && typeof updater.onStatus === 'function') {
       updater.onStatus(handleStatus);
+      syncInitialStatus();
     }
   }
 
-  function open() {
+  function refresh() {
     init();
     loadVersion();
-    syncPerfSelect();
-    if (modal) window.CoinFlowUtils.openModal(modal);
+    syncInitialStatus();
+  }
+
+  function open() {
+    if (window.CoinFlowSettings && typeof window.CoinFlowSettings.open === 'function') {
+      window.CoinFlowSettings.open('about');
+    } else {
+      refresh();
+    }
   }
 
   function close() {
-    if (modal) window.CoinFlowUtils.closeModal(modal);
+    if (window.CoinFlowSettings && typeof window.CoinFlowSettings.close === 'function') {
+      window.CoinFlowSettings.close();
+    }
   }
 
-  window.CoinFlowAbout = { init, open, close };
+  window.CoinFlowAbout = { init, refresh, open, close };
 })();

@@ -1,4 +1,4 @@
-// CoinFlow desktop shell, routing, and global month controls.
+// CoinFlow 桌面端壳层：iOS 26 Liquid Glass 顶部导航、年月滚轮选择器、统一设置中心与正面弹出记账
 document.addEventListener('DOMContentLoaded', async () => {
   const now = new Date();
   window.CoinFlowState = {
@@ -6,124 +6,127 @@ document.addEventListener('DOMContentLoaded', async () => {
     currentMonth: now.getMonth() + 1
   };
 
-  const PAGES = ['dashboard', 'transactions', 'statistics'];
-  const PAGE_TITLES = {
-    dashboard: '看板',
-    transactions: '明细',
-    statistics: '统计'
-  };
+  const PAGES = ['dashboard', 'statistics'];
 
   let currentPageId = 'dashboard';
   let switchToken = 0;
 
   const monthDisplay = document.getElementById('current-month-display');
+  const monthTextEl = document.getElementById('current-month-text');
   const prevMonthBtn = document.getElementById('prev-month');
   const nextMonthBtn = document.getElementById('next-month');
-  const topbarBudget = document.getElementById('topbar-budget-display');
-  const topbarAverage = document.getElementById('topbar-average-display');
   const quickAddPanel = document.querySelector('.desktop-quick-add');
   const quickAddBackdrop = document.querySelector('.quick-add-backdrop');
-  let resizeFrame = 0;
-  let refreshFrame = 0;
-  let layoutObserver = null;
+  const navSegmented = document.querySelector('.nav-segmented');
+  const navThumb = document.querySelector('.nav-segmented-thumb');
 
-  function formatMonthLabel() {
-    const { currentYear, currentMonth } = window.CoinFlowState;
-    return `${currentYear}年${String(currentMonth).padStart(2, '0')}月`;
+  let resizeTimer = 0;
+  let refreshFrame = 0;
+
+  function formatMonthLabel(year = window.CoinFlowState.currentYear, month = window.CoinFlowState.currentMonth) {
+    return `${year}年${String(month).padStart(2, '0')}月`;
   }
 
   function updateMonthLabel() {
-    if (monthDisplay) {
+    if (monthTextEl) {
+      monthTextEl.textContent = formatMonthLabel();
+    } else if (monthDisplay) {
       monthDisplay.textContent = formatMonthLabel();
     }
   }
 
-  async function updateTopbarMetrics() {
-    if (!topbarBudget && !topbarAverage) return;
-
-    try {
-      const { currentYear, currentMonth } = window.CoinFlowState;
-      const stats = await window.CoinFlowDB.getMonthlyStats(currentYear, currentMonth);
-      const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
-      const dailyAverage = daysInMonth > 0 ? stats.totalSpent / daysInMonth : 0;
-
-      if (topbarBudget) {
-        topbarBudget.textContent = window.CoinFlowUtils.formatAmount(stats.totalBudget);
-      }
-      if (topbarAverage) {
-        topbarAverage.textContent = window.CoinFlowUtils.formatAmount(dailyAverage);
-      }
-    } catch (error) {
-      console.error('[App] Failed to update topbar metrics:', error);
-    }
-  }
-
   function triggerChartResize() {
-    if (resizeFrame) return;
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0;
-      if (window.CoinFlowCharts && typeof window.CoinFlowCharts.resizeAll === 'function') {
-        window.CoinFlowCharts.resizeAll();
-      }
-    });
+    if (window.CoinFlowCharts && typeof window.CoinFlowCharts.resizeAll === 'function') {
+      window.CoinFlowCharts.resizeAll();
+    }
   }
 
   function triggerPageInit(pageId) {
-    switch (pageId) {
-      case 'dashboard':
-        if (window.CoinFlowDashboard && typeof window.CoinFlowDashboard.init === 'function') {
-          window.CoinFlowDashboard.init();
-        }
-        break;
-      case 'transactions':
-        if (window.CoinFlowTransactions && typeof window.CoinFlowTransactions.init === 'function') {
-          window.CoinFlowTransactions.init();
-        }
-        break;
-      case 'statistics':
-        if (window.CoinFlowStatistics && typeof window.CoinFlowStatistics.init === 'function') {
-          window.CoinFlowStatistics.init();
-        }
-        break;
+    if (pageId === 'dashboard') {
+      if (window.CoinFlowDashboard && typeof window.CoinFlowDashboard.init === 'function') {
+        window.CoinFlowDashboard.init();
+      }
+    } else if (pageId === 'statistics') {
+      if (window.CoinFlowStatistics && typeof window.CoinFlowStatistics.init === 'function') {
+        window.CoinFlowStatistics.init();
+      }
     }
   }
 
-  function setActiveNav(targetPageId) {
-    document.querySelectorAll('.sidebar-nav-item[data-target]').forEach((item) => {
+  function moveSlidingThumb(container, thumb, activeBtn, immediate = false) {
+    if (!container || !thumb || !activeBtn) return;
+    const containerRect = container.getBoundingClientRect();
+    const btnRect = activeBtn.getBoundingClientRect();
+    if (btnRect.width === 0) return;
+
+    const offsetX = btnRect.left - containerRect.left;
+    if (immediate) {
+      thumb.style.transition = 'none';
+    }
+    thumb.style.width = `${btnRect.width}px`;
+    thumb.style.height = `${btnRect.height}px`;
+    thumb.style.transform = `translate3d(${offsetX}px, 0, 0)`;
+    thumb.style.opacity = '1';
+    if (immediate) {
+      void thumb.offsetWidth;
+      thumb.style.transition = '';
+    }
+  }
+
+  function setActiveNav(targetPageId, immediate = false) {
+    let activeEl = null;
+    document.querySelectorAll('.nav-segmented-item[data-target]').forEach((item) => {
       const isActive = item.dataset.target === targetPageId;
       item.classList.toggle('active', isActive);
       if (isActive) {
         item.setAttribute('aria-current', 'page');
+        activeEl = item;
       } else {
         item.removeAttribute('aria-current');
       }
     });
+    if (activeEl) {
+      moveSlidingThumb(navSegmented, navThumb, activeEl, immediate);
+    }
   }
 
-  function switchPage(targetPageId) {
+  function switchPage(targetPageId, options = {}) {
     if (targetPageId === 'add') {
       openQuickAddPanel();
       return true;
     }
 
-    if (!PAGES.includes(targetPageId)) {
+    const normalizedTarget = targetPageId === 'transactions' ? 'dashboard' : targetPageId;
+    if (!PAGES.includes(normalizedTarget)) {
       return false;
     }
 
-    const targetEl = document.getElementById(`page-${targetPageId}`);
+    const targetEl = document.getElementById(`page-${normalizedTarget}`);
     if (!targetEl) return false;
 
     closeQuickAddPanel();
+    const changed = normalizedTarget !== currentPageId || options.force;
     switchToken += 1;
     const token = switchToken;
 
     document.querySelectorAll('.desktop-page').forEach((page) => {
-      page.classList.toggle('active', page === targetEl);
+      const isTarget = page === targetEl;
+      page.classList.toggle('active', isTarget);
+      if (isTarget && changed) {
+        page.classList.remove('page-entering');
+        void page.offsetWidth;
+        page.classList.add('page-entering');
+      }
     });
 
-    currentPageId = targetPageId;
-    setActiveNav(targetPageId);
-    triggerPageInit(targetPageId);
+    currentPageId = normalizedTarget;
+    setActiveNav(normalizedTarget, Boolean(options.immediate));
+    triggerPageInit(normalizedTarget);
+
+    if (targetPageId === 'transactions') {
+      const searchEl = document.getElementById('dashboard-ledger-search');
+      if (searchEl) searchEl.focus({ preventScroll: true });
+    }
 
     requestAnimationFrame(() => {
       if (token !== switchToken) return;
@@ -138,13 +141,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.CoinFlowState.currentMonth = month;
     updateMonthLabel();
     refreshCurrentPageNow();
-    renderMonthPicker();
   }
 
   function refreshCurrentPageNow() {
     triggerPageInit(currentPageId);
-    updateTopbarMetrics();
-    triggerChartResize();
   }
 
   function scheduleCurrentPageRefresh() {
@@ -170,91 +170,177 @@ document.addEventListener('DOMContentLoaded', async () => {
     setMonth(year, month);
   }
 
-  // ===== 顶栏年月选择器：点击月份标签直接跳转任意年月 =====
-  let monthPickerEl = null;
-  let monthPickerYear = 0;
+  // ===== iOS 26 滚轮式年月选择器 =====
+  let monthWheelPopover = null;
+  let monthYearCol = null;
+  let monthNumCol = null;
+  let monthPreviewEl = null;
+  let draftMonthYear = window.CoinFlowState.currentYear;
+  let draftMonthNum = window.CoinFlowState.currentMonth;
 
-  function buildMonthPicker() {
-    if (monthPickerEl) return monthPickerEl;
-    const toolbar = monthDisplay ? monthDisplay.closest('.month-toolbar') : null;
-    if (!toolbar) return null;
-    toolbar.classList.add('has-month-picker');
-
-    monthPickerEl = document.createElement('div');
-    monthPickerEl.className = 'month-picker-popover';
-    monthPickerEl.hidden = true;
-    monthPickerEl.setAttribute('role', 'dialog');
-    monthPickerEl.setAttribute('aria-label', '选择年月');
-    monthPickerEl.innerHTML = `
-      <div class="month-picker-header">
-        <button type="button" class="icon-button month-picker-year-nav" data-year-step="-1" aria-label="上一年">‹</button>
-        <span class="month-picker-year"></span>
-        <button type="button" class="icon-button month-picker-year-nav" data-year-step="1" aria-label="下一年">›</button>
-      </div>
-      <div class="month-picker-grid"></div>
-    `;
-
-    const grid = monthPickerEl.querySelector('.month-picker-grid');
-    for (let m = 1; m <= 12; m++) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'month-picker-cell';
-      btn.dataset.month = String(m);
-      btn.textContent = `${m}月`;
-      btn.addEventListener('click', () => {
-        setMonth(monthPickerYear, m);
-        closeMonthPicker();
-      });
-      grid.appendChild(btn);
+  function buildMonthYearItems(centerYear) {
+    const todayYear = new Date().getFullYear();
+    const start = Math.min(todayYear - 6, centerYear - 3);
+    const end = Math.max(todayYear + 2, centerYear + 2);
+    const items = [];
+    for (let y = start; y <= end; y++) {
+      items.push({ value: String(y), label: `${y}年` });
     }
-
-    monthPickerEl.querySelectorAll('.month-picker-year-nav').forEach((btn) => {
-      btn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        monthPickerYear += Number(btn.dataset.yearStep);
-        renderMonthPicker();
-      });
-    });
-
-    toolbar.appendChild(monthPickerEl);
-    return monthPickerEl;
+    return items;
   }
 
-  function renderMonthPicker() {
-    if (!monthPickerEl || monthPickerEl.hidden) return;
-    const now = new Date();
-    monthPickerEl.querySelector('.month-picker-year').textContent = `${monthPickerYear}年`;
-    monthPickerEl.querySelectorAll('.month-picker-cell').forEach((btn) => {
-      const m = Number(btn.dataset.month);
-      const isSelected = monthPickerYear === window.CoinFlowState.currentYear && m === window.CoinFlowState.currentMonth;
-      btn.classList.toggle('selected', isSelected);
-      btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
-      btn.classList.toggle('is-now',
-        monthPickerYear === now.getFullYear() && m === now.getMonth() + 1);
+  function buildMonthNumberItems() {
+    const items = [];
+    for (let m = 1; m <= 12; m++) {
+      items.push({ value: String(m), label: `${m}月` });
+    }
+    return items;
+  }
+
+  function updateMonthWheelPreview() {
+    if (!monthPreviewEl) return;
+    const today = new Date();
+    const isNow = draftMonthYear === today.getFullYear() && draftMonthNum === today.getMonth() + 1;
+    monthPreviewEl.textContent = `${formatMonthLabel(draftMonthYear, draftMonthNum)}${isNow ? ' · 本月' : ''}`;
+  }
+
+  function commitMonthWheel(closeAfter = true) {
+    setMonth(draftMonthYear, draftMonthNum);
+    if (closeAfter) closeMonthPicker();
+  }
+
+  function ensureMonthWheelPicker() {
+    if (monthWheelPopover) return monthWheelPopover;
+    const Wheel = window.CoinFlowWheelPicker;
+    if (!Wheel) return null;
+
+    monthWheelPopover = document.createElement('div');
+    monthWheelPopover.className = 'wheel-popover month-wheel-popover glass-surface';
+    monthWheelPopover.setAttribute('role', 'dialog');
+    monthWheelPopover.setAttribute('aria-label', '滚轮选择年月');
+    monthWheelPopover.hidden = true;
+
+    const header = document.createElement('div');
+    header.className = 'wheel-popover-header';
+    const title = document.createElement('span');
+    title.className = 'wheel-popover-title';
+    title.textContent = '选择月份';
+    monthPreviewEl = document.createElement('span');
+    monthPreviewEl.className = 'wheel-popover-preview';
+    header.appendChild(title);
+    header.appendChild(monthPreviewEl);
+
+    monthYearCol = Wheel.createColumn({
+      items: buildMonthYearItems(draftMonthYear),
+      value: String(draftMonthYear),
+      ariaLabel: '选择年份',
+      className: 'wheel-col-year',
+      onChange(val) {
+        draftMonthYear = Number(val);
+        updateMonthWheelPreview();
+      },
+      onCommit() {
+        commitMonthWheel(true);
+      }
+    });
+
+    monthNumCol = Wheel.createColumn({
+      items: buildMonthNumberItems(),
+      value: String(draftMonthNum),
+      ariaLabel: '选择月份',
+      className: 'wheel-col-month',
+      onChange(val) {
+        draftMonthNum = Number(val);
+        updateMonthWheelPreview();
+      },
+      onCommit() {
+        commitMonthWheel(true);
+      }
+    });
+
+    const wheelGroup = Wheel.createWheelGroup([monthYearCol, monthNumCol]);
+
+    const footer = document.createElement('div');
+    footer.className = 'wheel-popover-footer';
+
+    const thisMonthBtn = document.createElement('button');
+    thisMonthBtn.type = 'button';
+    thisMonthBtn.className = 'wheel-footer-btn';
+    thisMonthBtn.textContent = '回到本月';
+    thisMonthBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const today = new Date();
+      draftMonthYear = today.getFullYear();
+      draftMonthNum = today.getMonth() + 1;
+      monthYearCol.setItems(buildMonthYearItems(draftMonthYear), String(draftMonthYear), { silent: true });
+      monthNumCol.setValue(String(draftMonthNum), { silent: true, smooth: true });
+      updateMonthWheelPreview();
+      commitMonthWheel(true);
+    });
+
+    const confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.className = 'wheel-footer-btn primary';
+    confirmBtn.textContent = '确定';
+    confirmBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      commitMonthWheel(true);
+    });
+
+    footer.appendChild(thisMonthBtn);
+    footer.appendChild(confirmBtn);
+
+    monthWheelPopover.appendChild(header);
+    monthWheelPopover.appendChild(wheelGroup);
+    monthWheelPopover.appendChild(footer);
+    monthWheelPopover.addEventListener('click', (e) => e.stopPropagation());
+
+    document.body.appendChild(monthWheelPopover);
+    return monthWheelPopover;
+  }
+
+  function repositionMonthPicker() {
+    if (!monthWheelPopover || monthWheelPopover.hidden || !monthDisplay) return;
+    window.CoinFlowWheelPicker.positionPopover(monthWheelPopover, monthDisplay, {
+      align: 'center',
+      margin: 12,
+      gap: 10
     });
   }
 
   function openMonthPicker() {
-    const el = buildMonthPicker();
-    if (!el) return;
-    monthPickerYear = window.CoinFlowState.currentYear;
+    const el = ensureMonthWheelPicker();
+    if (!el || !monthDisplay) return;
+
+    draftMonthYear = window.CoinFlowState.currentYear;
+    draftMonthNum = window.CoinFlowState.currentMonth;
+    monthYearCol.setItems(buildMonthYearItems(draftMonthYear), String(draftMonthYear), { silent: true });
+    monthNumCol.setValue(String(draftMonthNum), { silent: true, smooth: false });
+    updateMonthWheelPreview();
+
     el.hidden = false;
-    renderMonthPicker();
-    if (monthDisplay) {
-      monthDisplay.classList.add('is-open');
-      monthDisplay.setAttribute('aria-expanded', 'true');
-    }
+    el.classList.add('is-open');
+    monthDisplay.classList.add('is-open');
+    monthDisplay.setAttribute('aria-expanded', 'true');
+
+    repositionMonthPicker();
+    monthYearCol.syncPosition();
+    monthNumCol.syncPosition();
+    requestAnimationFrame(() => {
+      repositionMonthPicker();
+      monthYearCol.syncPosition();
+      monthNumCol.syncPosition();
+    });
   }
 
   function closeMonthPicker() {
-    const hadInnerFocus = Boolean(monthPickerEl && !monthPickerEl.hidden && monthPickerEl.contains(document.activeElement));
-    if (monthPickerEl && !monthPickerEl.hidden) {
-      monthPickerEl.hidden = true;
-    }
+    if (!monthWheelPopover || monthWheelPopover.hidden) return;
+    const hadInnerFocus = monthWheelPopover.contains(document.activeElement);
+    monthWheelPopover.hidden = true;
+    monthWheelPopover.classList.remove('is-open');
     if (monthDisplay) {
       monthDisplay.classList.remove('is-open');
       monthDisplay.setAttribute('aria-expanded', 'false');
-      // 焦点若随弹层隐藏丢失，还原到月份触发器
       if (hadInnerFocus) {
         monthDisplay.focus({ preventScroll: true });
       }
@@ -262,17 +348,207 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function toggleMonthPicker() {
-    if (monthPickerEl && !monthPickerEl.hidden) {
+    if (monthWheelPopover && !monthWheelPopover.hidden) {
       closeMonthPicker();
     } else {
       openMonthPicker();
     }
   }
 
+  // ===== 统一设置中心（预算 / 分类 / 常用备注 / 关于）=====
+  const settingsModal = document.getElementById('modal-settings');
+  const btnOpenSettings = document.getElementById('btn-open-settings');
+  const btnCloseSettings = document.getElementById('btn-close-settings-modal');
+  const settingsTabsWrap = settingsModal ? settingsModal.querySelector('.settings-tabs') : null;
+  const settingsTabThumb = settingsModal ? settingsModal.querySelector('.settings-tab-thumb') : null;
+  const noteCatStripEl = document.getElementById('settings-note-cat-strip');
+  const noteListEl = document.getElementById('settings-note-list');
+  const noteFormEl = document.getElementById('form-settings-add-note');
+  const noteInputEl = document.getElementById('settings-note-input');
+
+  let activeSettingsTab = 'budget';
+  let activeNoteManagerCat = 'food';
+
+  async function renderSettingsNoteManager() {
+    if (!noteCatStripEl || !noteListEl) return;
+    const entries = window.CoinFlowCategories.getCategoryEntries();
+    if (!entries.some(([key]) => key === activeNoteManagerCat)) {
+      activeNoteManagerCat = entries[0] ? entries[0][0] : 'food';
+    }
+
+    noteCatStripEl.innerHTML = '';
+    const catFrag = document.createDocumentFragment();
+    entries.forEach(([key, cat]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'note-cat-pill';
+      btn.classList.toggle('active', key === activeNoteManagerCat);
+      btn.dataset.category = key;
+      btn.innerHTML = `<span>${window.CoinFlowUtils.escapeHtml(cat.emoji)}</span><span>${window.CoinFlowUtils.escapeHtml(cat.name)}</span>`;
+      btn.addEventListener('click', () => {
+        activeNoteManagerCat = key;
+        renderSettingsNoteManager();
+      });
+      catFrag.appendChild(btn);
+    });
+    noteCatStripEl.appendChild(catFrag);
+
+    let allTxs = [];
+    let notePrefs = {};
+    try {
+      [allTxs, notePrefs] = await Promise.all([
+        window.CoinFlowDB.getAllTransactions(),
+        window.CoinFlowDB.getNotePrefs ? window.CoinFlowDB.getNotePrefs() : Promise.resolve({})
+      ]);
+    } catch {}
+
+    const activeCatObj = window.CoinFlowCategories.getCategory(activeNoteManagerCat);
+    const suggestions = window.CoinFlowNoteMemory
+      ? window.CoinFlowNoteMemory.getCategorySuggestions(allTxs, activeNoteManagerCat, {
+          limit: 24,
+          excludeNames: activeCatObj && activeCatObj.name ? [activeCatObj.name] : [],
+          notePrefs
+        })
+      : [];
+
+    noteListEl.innerHTML = '';
+    if (suggestions.length === 0) {
+      noteListEl.innerHTML = '<div class="note-manager-empty">该分类暂无常用备注词，在上方输入框添加你的高频词吧。</div>';
+      return;
+    }
+
+    const listFrag = document.createDocumentFragment();
+    suggestions.forEach((item) => {
+      const card = document.createElement('div');
+      card.className = `note-manager-chip is-${item.source}`;
+      const badgeText = item.source === 'custom'
+        ? '自定义置顶'
+        : (item.source === 'memory'
+          ? `自动记忆 · ${item.count}次`
+          : '默认推荐');
+
+      card.innerHTML = `
+        <div class="note-manager-chip-info">
+          <strong>${window.CoinFlowUtils.escapeHtml(item.text)}</strong>
+          <small>${badgeText}</small>
+        </div>
+        <button type="button" class="note-manager-chip-del" aria-label="移除常用备注 ${window.CoinFlowUtils.escapeHtml(item.text)}" title="移除">×</button>
+      `;
+
+      card.querySelector('.note-manager-chip-del').addEventListener('click', async () => {
+        try {
+          await window.CoinFlowDB.removeSuggestedNote(activeNoteManagerCat, item.text);
+          window.CoinFlowUtils.showToast(`已移除常用备注「${item.text}」`, 'info');
+          window.CoinFlowUtils.events.emit('notePrefsChanged', { category: activeNoteManagerCat });
+          await renderSettingsNoteManager();
+        } catch (err) {
+          console.error('移除常用备注失败:', err);
+          window.CoinFlowUtils.showToast('移除失败，请重试', 'error');
+        }
+      });
+
+      listFrag.appendChild(card);
+    });
+    noteListEl.appendChild(listFrag);
+  }
+
+  function switchSettingsTab(tabId, immediate = false) {
+    if (!settingsModal) return;
+    const validTabs = ['budget', 'categories', 'notes', 'about'];
+    const target = validTabs.includes(tabId) ? tabId : 'budget';
+    activeSettingsTab = target;
+
+    let activeBtn = null;
+    settingsModal.querySelectorAll('.settings-tab-btn').forEach((btn) => {
+      const isActive = btn.dataset.settingsTab === target;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      if (isActive) activeBtn = btn;
+    });
+
+    settingsModal.querySelectorAll('.settings-tab-panel').forEach((panel) => {
+      const isTarget = panel.id === `settings-panel-${target}`;
+      panel.hidden = !isTarget;
+      panel.classList.toggle('active', isTarget);
+    });
+
+    if (activeBtn) {
+      requestAnimationFrame(() => {
+        moveSlidingThumb(settingsTabsWrap, settingsTabThumb, activeBtn, immediate);
+      });
+    }
+
+    if (target === 'budget' && window.CoinFlowBudget && typeof window.CoinFlowBudget.loadConfig === 'function') {
+      window.CoinFlowBudget.loadConfig();
+    } else if (target === 'categories' && window.CoinFlowCategoryManager && typeof window.CoinFlowCategoryManager.refresh === 'function') {
+      window.CoinFlowCategoryManager.refresh();
+    } else if (target === 'notes') {
+      renderSettingsNoteManager();
+    } else if (target === 'about' && window.CoinFlowAbout && typeof window.CoinFlowAbout.refresh === 'function') {
+      window.CoinFlowAbout.refresh();
+    }
+  }
+
+  function openSettingsModal(tabId = activeSettingsTab) {
+    if (!settingsModal) return;
+    closeMonthPicker();
+    closeQuickAddPanel();
+    window.CoinFlowUtils.openModal(settingsModal, { initialFocus: '.settings-center-modal' });
+    switchSettingsTab(tabId || 'budget', true);
+  }
+
+  function closeSettingsModal() {
+    if (!settingsModal) return;
+    window.CoinFlowUtils.closeModal(settingsModal);
+  }
+
+  window.CoinFlowSettings = {
+    open: openSettingsModal,
+    close: closeSettingsModal,
+    switchTab: switchSettingsTab,
+    renderNoteManager: renderSettingsNoteManager
+  };
+
+  if (btnOpenSettings) {
+    btnOpenSettings.addEventListener('click', () => openSettingsModal(activeSettingsTab));
+  }
+  if (btnCloseSettings) {
+    btnCloseSettings.addEventListener('click', closeSettingsModal);
+  }
+  if (settingsModal) {
+    settingsModal.querySelectorAll('.settings-tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchSettingsTab(btn.dataset.settingsTab, false);
+      });
+    });
+  }
+  if (noteFormEl && noteInputEl) {
+    noteFormEl.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const text = noteInputEl.value.trim();
+      if (!text) {
+        window.CoinFlowUtils.showToast('请输入常用备注词', 'warning');
+        noteInputEl.focus();
+        return;
+      }
+      try {
+        await window.CoinFlowDB.addCustomNote(activeNoteManagerCat, text);
+        noteInputEl.value = '';
+        window.CoinFlowUtils.showToast(`已添加到常用备注：「${text}」`, 'success');
+        window.CoinFlowUtils.events.emit('notePrefsChanged', { category: activeNoteManagerCat });
+        await renderSettingsNoteManager();
+      } catch (err) {
+        console.error('添加常用备注失败:', err);
+        window.CoinFlowUtils.showToast(err && err.message ? err.message : '添加失败', 'error');
+      }
+    });
+  }
+
+  // ===== 正面弹出式快速记账弹窗 =====
   let quickAddTrigger = null;
 
   function openQuickAddPanel() {
-    // 记录触发源，关闭时把焦点还给它而不是丢回 body
+    closeMonthPicker();
     if (!quickAddPanel || !quickAddPanel.classList.contains('is-open')) {
       quickAddTrigger = document.activeElement;
     }
@@ -283,6 +559,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (quickAddBackdrop) {
       quickAddBackdrop.classList.add('is-open');
+    }
+    if (window.CoinFlowRecordForm) {
+      if (typeof window.CoinFlowRecordForm.syncDateControls === 'function') {
+        window.CoinFlowRecordForm.syncDateControls();
+      }
+      if (typeof window.CoinFlowRecordForm.refreshSuggestions === 'function') {
+        window.CoinFlowRecordForm.refreshSuggestions();
+      }
     }
     focusQuickAddAmount();
   }
@@ -308,20 +592,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  let resizeThrottleTimer = 0;
-  function scheduleLayoutResize() {
-    // 100ms 节流：ResizeObserver 观察了多组容器，避免连环回调触发图表 resize 风暴
-    if (resizeThrottleTimer) return;
-    resizeThrottleTimer = window.setTimeout(() => {
-      resizeThrottleTimer = 0;
-      if (resizeFrame) {
-        cancelAnimationFrame(resizeFrame);
+  function scheduleWindowResize() {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      resizeTimer = 0;
+      const activeNav = document.querySelector('.nav-segmented-item.active');
+      if (activeNav) moveSlidingThumb(navSegmented, navThumb, activeNav, true);
+      if (settingsModal && settingsModal.classList.contains('active')) {
+        const activeTab = settingsModal.querySelector('.settings-tab-btn.active');
+        if (activeTab) moveSlidingThumb(settingsTabsWrap, settingsTabThumb, activeTab, true);
       }
-      resizeFrame = requestAnimationFrame(() => {
-        resizeFrame = 0;
-        triggerChartResize();
-      });
-    }, 100);
+      repositionMonthPicker();
+      triggerChartResize();
+    }, 120);
   }
 
   function focusQuickAddAmount() {
@@ -335,15 +618,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function bindShellEvents() {
-    document.querySelectorAll('.sidebar-nav-item[data-target], .sidebar-utility[data-target], .topbar-actions [data-target]').forEach((item) => {
+    document.querySelectorAll('.nav-segmented-item[data-target], .topbar-actions [data-target]').forEach((item) => {
       item.addEventListener('click', () => {
         const target = item.dataset.target;
         if (target === 'about') {
-          if (window.CoinFlowAbout && typeof window.CoinFlowAbout.open === 'function') {
-            window.CoinFlowAbout.open();
-          } else {
-            window.CoinFlowUtils.showToast('CoinFlow 本地桌面记账工具', 'info');
-          }
+          openSettingsModal('about');
           return;
         }
         switchPage(target);
@@ -352,11 +631,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
-        closeMonthPicker();
+        if (monthWheelPopover && !monthWheelPopover.hidden) {
+          closeMonthPicker();
+          return;
+        }
+        // 如果日期或分类滚轮弹层开着，由对应滚轮组件处理 Esc，不关记账弹窗
+        if (document.querySelector('.wheel-popover:not([hidden])')) {
+          return;
+        }
         closeQuickAddPanel();
         return;
       }
-      // Ctrl+N：随时呼出「快速记一笔」
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
           (event.key === 'n' || event.key === 'N')) {
         event.preventDefault();
@@ -368,19 +653,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       item.addEventListener('click', () => closeQuickAddPanel());
     });
 
-    if (prevMonthBtn) {
-      prevMonthBtn.addEventListener('click', () => changeMonth(-1));
-    }
-    if (nextMonthBtn) {
-      nextMonthBtn.addEventListener('click', () => changeMonth(1));
-    }
+    if (prevMonthBtn) prevMonthBtn.addEventListener('click', () => changeMonth(-1));
+    if (nextMonthBtn) nextMonthBtn.addEventListener('click', () => changeMonth(1));
 
     if (monthDisplay) {
-      monthDisplay.setAttribute('role', 'button');
-      monthDisplay.setAttribute('tabindex', '0');
-      monthDisplay.setAttribute('aria-haspopup', 'dialog');
-      monthDisplay.setAttribute('aria-expanded', 'false');
-      monthDisplay.title = '点击选择年月';
       monthDisplay.addEventListener('click', (event) => {
         event.stopPropagation();
         toggleMonthPicker();
@@ -394,20 +670,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     document.addEventListener('click', (event) => {
-      if (!monthPickerEl || monthPickerEl.hidden) return;
-      if (monthPickerEl.contains(event.target)) return;
+      if (!monthWheelPopover || monthWheelPopover.hidden) return;
+      if (monthWheelPopover.contains(event.target)) return;
       if (monthDisplay && monthDisplay.contains(event.target)) return;
       closeMonthPicker();
     });
 
-    window.addEventListener('resize', scheduleLayoutResize);
-
-    if (window.ResizeObserver) {
-      layoutObserver = new ResizeObserver(scheduleLayoutResize);
-      document.querySelectorAll('.desktop-content, .doughnut-card, .chart-stage, .doughnut-stage').forEach((el) => {
-        layoutObserver.observe(el);
-      });
-    }
+    window.addEventListener('resize', scheduleWindowResize, { passive: true });
   }
 
   window.navigateToPage = function(targetPageId) {
@@ -437,6 +706,21 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   window.CoinFlowUtils.events.on('dataChanged', () => {
     scheduleCurrentPageRefresh();
+    if (settingsModal && settingsModal.classList.contains('active') && activeSettingsTab === 'notes') {
+      renderSettingsNoteManager();
+    }
+  });
+
+  window.CoinFlowUtils.events.on('categoriesChanged', () => {
+    if (settingsModal && settingsModal.classList.contains('active') && activeSettingsTab === 'notes') {
+      renderSettingsNoteManager();
+    }
+  });
+
+  window.CoinFlowUtils.events.on('notePrefsChanged', () => {
+    if (settingsModal && settingsModal.classList.contains('active') && activeSettingsTab === 'notes') {
+      renderSettingsNoteManager();
+    }
   });
 
   try {
@@ -459,20 +743,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.CoinFlowCategoryManager.init();
   }
 
-  if (window.CoinFlowRecordForm && typeof window.CoinFlowRecordForm.mount === 'function') {
-    window.CoinFlowRecordForm.mount(document.getElementById('desktop-record-form'), {
-      onSaved: () => {
-        closeQuickAddPanel();
-      }
-    });
-  } else if (window.CoinFlowAddRecord && typeof window.CoinFlowAddRecord.init === 'function') {
-    window.CoinFlowAddRecord.init();
+  if (window.CoinFlowAbout && typeof window.CoinFlowAbout.init === 'function') {
+    window.CoinFlowAbout.init();
   }
 
   if (window.CoinFlowTransactions && typeof window.CoinFlowTransactions.init === 'function') {
     window.CoinFlowTransactions.init();
   }
 
-  switchPage('dashboard');
-  updateTopbarMetrics();
+  if (window.CoinFlowRecordForm && typeof window.CoinFlowRecordForm.mount === 'function') {
+    window.CoinFlowRecordForm.mount(document.getElementById('desktop-record-form'), {
+      onSaved: () => {
+        closeQuickAddPanel();
+      }
+    });
+  }
+
+  switchPage('dashboard', { immediate: true, force: true });
 });

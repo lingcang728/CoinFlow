@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { autoUpdater } = require('electron-updater');
+const LedgerCore = require('../js/ledger-core.js');
 
 const APP_SCHEME = 'coinflow';
 // 冒烟测试模块只在未打包环境加载：安装包不携带 smoke.js，且打包后 COINFLOW_SMOKE_* 环境变量一律无效。
@@ -306,13 +307,25 @@ function registerIpcHandlers() {
     ledgerPath: getLedgerPaths().ledgerPath
   }));
 
+  // 查询最新缓存的更新状态，确保渲染进程后挂载时也能同步下载进度/就绪状态
+  ipcMain.handle('coinflow:get-update-status', () => lastUpdateStatus);
+
   // 手动「检查更新」。开发态（未打包）直接返回提示，避免 electron-updater 抛错。
   ipcMain.handle('coinflow:check-update', async () => {
     if (!app.isPackaged) {
       return { state: 'dev' };
     }
-    if (updateDownloadInProgress || downloadedUpdateInfo) {
-      return { state: 'skipped', reason: 'update-already-in-progress' };
+    if (downloadedUpdateInfo) {
+      const status = { state: 'downloaded', version: downloadedUpdateInfo.version || '' };
+      sendUpdateStatus(status);
+      return status;
+    }
+    if (updateDownloadInProgress) {
+      const status = lastUpdateStatus && lastUpdateStatus.state === 'downloading'
+        ? lastUpdateStatus
+        : { state: 'downloading', percent: 0 };
+      sendUpdateStatus(status);
+      return status;
     }
     try {
       const result = await withTimeout(
@@ -445,28 +458,16 @@ async function quarantineCorruptFile(filePath, paths) {
 }
 
 function emptyLedger() {
-  return {
-    schemaVersion: 1,
-    app: 'CoinFlow',
-    storage: 'documents-ledger-json',
-    updatedAt: new Date().toISOString(),
-    nextTransactionId: 1,
-    transactions: [],
-    categories: [],
-    budget: null
-  };
+  return LedgerCore.emptyLedger();
 }
 
-// OneDrive「已知文件夹移动」会把 Documents 重定向到同步盘：账本明文全量上云，
-// 且同步冲突可能产生无人清理的“冲突副本”。读结果里带 cloudSynced 标记，
-// 由渲染层决定是否提示用户改用纯本地目录。
+// 同步盘检测：覆盖 OneDrive / iCloud / Dropbox / 坚果云常见路径。
 function isCloudSyncedDir(ledgerDir) {
-  return /onedrive/i.test(ledgerDir);
+  return /onedrive|icloud|dropbox|nutstore|坚果云/i.test(ledgerDir);
 }
 
-// 账本目录继承 Documents 默认 ACL，本机其他登录用户（及其进程）也能读到明文账本。
-// 创建后一次性收窄为「当前用户 + SYSTEM + Administrators」完全控制、断开继承；
-// best-effort——icacls 失败只告警，不影响读写。同账户下的其他进程不在此防御范围。
+// 账本目录继承 Documents 默认 ACL，仅收窄目录本身并开启 (OI)(CI) 继承，
+// 不加 /t 递归遍历，避免启动时与账本读写争抢文件句柄导致卡顿。
 let ledgerAclHardened = false;
 function hardenLedgerDirAcl(ledgerDir) {
   if (ledgerAclHardened || IS_SMOKE_TEST || process.platform !== 'win32') return;
@@ -475,9 +476,8 @@ function hardenLedgerDirAcl(ledgerDir) {
   if (!user) return;
   const domain = process.env.USERDOMAIN;
   const principal = domain ? `${domain}\\${user}` : user;
-  // (OI)(CI) 让新建文件/子目录继续继承收窄后的权限；*SID 写法不受系统语言影响。
   execFile('icacls', [
-    ledgerDir, '/inheritance:r', '/t', '/c', '/q',
+    ledgerDir, '/inheritance:r', '/c', '/q',
     '/grant:r', `${principal}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'
   ], (error) => {
     if (error) {
@@ -715,8 +715,10 @@ function describeUpdateError(error) {
   return '检查更新失败，请稍后重试';
 }
 
-// 把更新状态广播给所有窗口的渲染进程
+// 缓存最近一次更新状态并广播给所有窗口的渲染进程
+let lastUpdateStatus = null;
 function sendUpdateStatus(payload) {
+  lastUpdateStatus = payload;
   BrowserWindow.getAllWindows().forEach((win) => {
     if (win && !win.isDestroyed()) {
       win.webContents.send('coinflow:update-status', payload);

@@ -1,241 +1,162 @@
-// CoinFlow 账单明细页面逻辑
+// CoinFlow 账单编辑弹窗（类别滚轮 + 日期滚轮）与全局导入导出控制器
 (function() {
-  const listContainer = document.getElementById('transactions-list-container');
-  const monthSpentText = document.getElementById('tx-month-spent');
-  const monthCountText = document.getElementById('tx-month-count');
-  const monthAvgText = document.getElementById('tx-month-avg');
-  
-  const categoriesScroll = document.getElementById('filter-categories-scroll');
-  const btnToggleSort = document.getElementById('btn-toggle-sort');
-  const sortTextDisplay = document.getElementById('sort-text-display');
-  
   const btnImport = document.getElementById('btn-import-excel');
   const inputFile = document.getElementById('input-file-excel');
   const btnExport = document.getElementById('btn-export-excel');
-  const searchInput = document.getElementById('tx-search-input');
 
-  let currentCategoryFilter = 'all'; // 默认显示全部分类
-  let currentSortType = 'time-desc'; // time-desc, time-asc, amount-desc, amount-asc
-  let searchTerm = '';
   let editModalEl = null;
+  let editDatePicker = null;
+  let editCategoryWheelCleanup = null;
   let closeEditTimer = 0;
   let hasBoundEvents = false;
   let isImporting = false;
+  let isExporting = false;
+  let isSavingEdit = false;
 
-  /**
-   * 初始化明细页
-   */
+  async function refreshExportMenuMeta() {
+    const metaEl = document.getElementById('export-menu-meta');
+    if (!metaEl) return;
+    const year = window.CoinFlowState.currentYear;
+    const month = window.CoinFlowState.currentMonth;
+    const label = `${year}年${String(month).padStart(2, '0')}月`;
+    try {
+      const monthTxs = await window.CoinFlowDB.getTransactionsByMonth(year, month);
+      metaEl.textContent = `${label} · ${monthTxs.length} 笔`;
+    } catch {
+      metaEl.textContent = label;
+    }
+  }
+
   function init() {
-    if (!hasBoundEvents) {
-      // 1. 绑定排序切换
-      btnToggleSort.onclick = toggleSort;
-      if (searchInput) {
-        // 每次按键直接 render 会每击键触发一次月度查询；轻微防抖即可。
-        let searchRenderTimer = null;
-        searchInput.addEventListener('input', () => {
-          searchTerm = searchInput.value.trim().toLowerCase();
-          if (searchRenderTimer) clearTimeout(searchRenderTimer);
-          searchRenderTimer = setTimeout(render, 120);
-        });
-      }
-      if (listContainer) {
-        listContainer.addEventListener('click', handleListClick);
-        // .tx-item-row 是 role=button 的键盘可达行，Enter/Space 打开编辑弹窗
-        listContainer.addEventListener('keydown', (event) => {
-          if (event.key !== 'Enter' && event.key !== ' ') return;
-          const row = event.target.closest('.tx-item-row');
-          if (!row || !listContainer.contains(row)) return;
-          event.preventDefault();
-          openEditModal(row.dataset.id);
-        });
-      }
+    if (hasBoundEvents) return;
+    hasBoundEvents = true;
 
-      // 3. 绑定导入导出
-      if (btnImport && inputFile) {
-        btnImport.onclick = () => inputFile.click();
-        inputFile.onchange = handleImport;
-      }
-      
-      // 绑定导出下拉菜单
-      const dropdown = document.getElementById('export-dropdown');
-      const exportWrap = dropdown ? dropdown.closest('.export-wrap') : null;
-      const setExportDropdownOpen = (open) => {
-        if (!dropdown || !btnExport) return;
-        dropdown.classList.toggle('active', open);
-        btnExport.setAttribute('aria-expanded', open ? 'true' : 'false');
-        if (exportWrap) {
-          exportWrap.classList.toggle('open', open);
-        }
-      };
-
-      if (btnExport && dropdown) {
-        btnExport.setAttribute('aria-haspopup', 'menu');
-        btnExport.setAttribute('aria-expanded', 'false');
-        btnExport.onclick = (e) => {
-          e.stopPropagation();
-          window.CoinFlowUtils.triggerHaptic('light');
-          setExportDropdownOpen(!dropdown.classList.contains('active'));
-        };
-        btnExport.addEventListener('keydown', (event) => {
-          if (event.key !== 'ArrowDown') return;
-          event.preventDefault();
-          setExportDropdownOpen(true);
-          const firstItem = dropdown.querySelector('.dropdown-item');
-          if (firstItem) firstItem.focus();
-        });
-        dropdown.addEventListener('click', (event) => {
-          event.stopPropagation();
-        });
-        // 菜单键盘操作：Esc 关闭并回焦导出按钮，上下方向键在菜单项间移动
-        dropdown.addEventListener('keydown', (event) => {
-          const items = Array.from(dropdown.querySelectorAll('.dropdown-item'));
-          const index = items.indexOf(document.activeElement);
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            event.stopPropagation();
-            setExportDropdownOpen(false);
-            btnExport.focus();
-          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault();
-            const step = event.key === 'ArrowDown' ? 1 : -1;
-            const next = items[(index + step + items.length) % items.length];
-            if (next) next.focus();
-          }
-        });
-      }
-
-      document.addEventListener('click', () => {
-        setExportDropdownOpen(false);
+    if (btnImport && inputFile) {
+      btnImport.addEventListener('click', () => {
+        if (isImporting) return;
+        inputFile.value = '';
+        inputFile.click();
       });
-
-      document.getElementById('export-excel-item').onclick = () => { setExportDropdownOpen(false); handleExport('excel'); };
-      document.getElementById('export-csv-item').onclick = () => { setExportDropdownOpen(false); handleExport('csv'); };
-      document.getElementById('export-html-item').onclick = () => { setExportDropdownOpen(false); handleExport('html'); };
-      window.CoinFlowUtils.events.on('categoriesChanged', renderFilterCategories);
-      hasBoundEvents = true;
+      inputFile.addEventListener('change', handleImport);
     }
 
-    renderFilterCategories();
-    render();
-  }
+    const dropdown = document.getElementById('export-dropdown');
+    const exportWrap = dropdown ? dropdown.closest('.export-wrap') : null;
+    const setExportDropdownOpen = (open) => {
+      if (!dropdown || !btnExport) return;
+      dropdown.classList.toggle('active', open);
+      btnExport.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (exportWrap) exportWrap.classList.toggle('open', open);
+      if (open) {
+        refreshExportMenuMeta();
+      }
+    };
 
-  /**
-   * 动态生成分类筛选标签
-   */
-  function renderFilterCategories() {
-    // 保留“全部”标签，其余清空重新生成
-    const allTag = categoriesScroll.querySelector('[data-category="all"]');
-    categoriesScroll.innerHTML = '';
-    if (!allTag) return;
-    categoriesScroll.appendChild(allTag);
-
-    // 绑定全部标签点击
-    allTag.onclick = () => selectCategoryFilter('all');
-
-    const visibleKeys = new Set(['all']);
-    window.CoinFlowCategories.getCategoryEntries().forEach(([key, cat]) => {
-      visibleKeys.add(key);
-      const btn = document.createElement('button');
-      btn.className = 'shortcut-tag';
-      btn.style.whiteSpace = 'nowrap';
-      btn.dataset.category = key;
-      btn.textContent = `${cat.emoji} ${cat.name}`;
-      btn.onclick = () => selectCategoryFilter(key);
-      categoriesScroll.appendChild(btn);
-    });
-
-    if (!visibleKeys.has(currentCategoryFilter)) {
-      currentCategoryFilter = 'all';
+    if (btnExport && dropdown) {
+      btnExport.setAttribute('aria-haspopup', 'menu');
+      btnExport.setAttribute('aria-expanded', 'false');
+      btnExport.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (isExporting) return;
+        setExportDropdownOpen(!dropdown.classList.contains('active'));
+      });
+      btnExport.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        setExportDropdownOpen(true);
+        const firstItem = dropdown.querySelector('.dropdown-item');
+        if (firstItem) firstItem.focus();
+      });
+      dropdown.addEventListener('click', (event) => event.stopPropagation());
+      dropdown.addEventListener('keydown', (event) => {
+        const items = Array.from(dropdown.querySelectorAll('.dropdown-item'));
+        const index = items.indexOf(document.activeElement);
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setExportDropdownOpen(false);
+          btnExport.focus();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const step = event.key === 'ArrowDown' ? 1 : -1;
+          const next = items[(index + step + items.length) % items.length];
+          if (next) next.focus();
+        }
+      });
     }
-    categoriesScroll.querySelectorAll('.shortcut-tag').forEach(tag => {
-      const isActive = tag.dataset.category === currentCategoryFilter;
-      tag.classList.toggle('active', isActive);
-      tag.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-    });
+
+    document.addEventListener('click', () => setExportDropdownOpen(false));
+
+    const bindExport = (id, format) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('click', () => {
+          setExportDropdownOpen(false);
+          handleExport(format);
+        });
+      }
+    };
+    bindExport('export-excel-item', 'excel');
+    bindExport('export-csv-item', 'csv');
+    bindExport('export-html-item', 'html');
+    bindExport('export-json-item', 'json');
   }
 
-  /**
-   * 切换筛选分类
-   */
-  function selectCategoryFilter(categoryKey) {
-    window.CoinFlowUtils.triggerHaptic('light');
-    currentCategoryFilter = categoryKey;
-
-    categoriesScroll.querySelectorAll('.shortcut-tag').forEach(tag => {
-      const isActive = tag.dataset.category === categoryKey;
-      tag.classList.toggle('active', isActive);
-      tag.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-    });
-
-    render();
-  }
-
-  /**
-   * 切换排序方式
-   */
-  function toggleSort() {
-    window.CoinFlowUtils.triggerHaptic('light');
-    if (currentSortType === 'time-desc') {
-      currentSortType = 'amount-desc';
-      sortTextDisplay.textContent = '金额降序';
-    } else if (currentSortType === 'amount-desc') {
-      currentSortType = 'time-desc';
-      sortTextDisplay.textContent = '时间降序';
-    }
-    render();
-  }
-
-  /**
-   * 处理账单导入 (自动检测 CSV 或 Excel)
-   */
   async function handleImport(e) {
-    const file = e.target.files[0];
+    const file = e.target.files && e.target.files[0];
     if (!file) return;
-    // 大文件解析期间允许再次点导入会产生两批并发写入；整个导入期间锁住入口。
     if (isImporting) {
       inputFile.value = '';
       return;
     }
+
     isImporting = true;
+    const importLabel = btnImport ? btnImport.querySelector('span') : null;
     if (btnImport) btnImport.disabled = true;
+    if (importLabel) importLabel.textContent = '导入中…';
 
     const isCSV = file.name.toLowerCase().endsWith('.csv');
     window.CoinFlowUtils.showToast('正在解析并导入账单...', 'info');
 
     try {
-      let result;
-      if (isCSV) {
-        result = await window.CoinFlowExcel.importFromCSV(file);
-      } else {
-        result = await window.CoinFlowExcel.importFromExcel(file);
-      }
+      const result = isCSV
+        ? await window.CoinFlowExcel.importFromCSV(file)
+        : await window.CoinFlowExcel.importFromExcel(file);
 
       const createdCount = result.createdCategoryCount || 0;
       const restoredCount = result.restoredCategoryCount || 0;
-      const categoryTextParts = [];
-      if (createdCount > 0) categoryTextParts.push(`新增 ${createdCount} 个分类`);
-      if (restoredCount > 0) categoryTextParts.push(`恢复 ${restoredCount} 个分类`);
-      const categoryText = categoryTextParts.length > 0 ? `，${categoryTextParts.join('，')}` : '';
+      const categoryParts = [];
+      if (createdCount > 0) categoryParts.push(`新增 ${createdCount} 个分类`);
+      if (restoredCount > 0) categoryParts.push(`恢复 ${restoredCount} 个分类`);
+      const categoryText = categoryParts.length > 0 ? `，${categoryParts.join('，')}` : '';
       const skippedCount = result.skippedCount || 0;
-      const skippedText = skippedCount > 0 ? `，跳过 ${skippedCount} 条重复或无效记录` : '';
+      const skippedText = skippedCount > 0 ? `，跳过 ${skippedCount} 条重复或无效` : '';
+
+      let autoSwitchText = '';
+      if (result.successCount > 0 && Array.isArray(result.savedTransactions) && window.CoinFlowLedgerCore) {
+        const currentYm = `${window.CoinFlowState.currentYear}-${String(window.CoinFlowState.currentMonth).padStart(2, '0')}`;
+        const hasCurrentMonth = result.savedTransactions.some(tx => tx.date && tx.date.startsWith(currentYm));
+        if (!hasCurrentMonth) {
+          const target = window.CoinFlowLedgerCore.pickLatestImportedMonth(result.savedTransactions);
+          if (target && typeof window.setCoinFlowMonth === 'function') {
+            window.setCoinFlowMonth(target.year, target.month);
+            autoSwitchText = `，已切换至 ${target.year}年${String(target.month).padStart(2, '0')}月`;
+          }
+        }
+      }
 
       if (result.successCount === 0) {
-        // 一条都没入库不应弹「成功导入 0 条」：全部重复 vs 完全没识别出来是两回事
-        window.CoinFlowUtils.triggerHaptic('warning');
         window.CoinFlowUtils.showToast(
           skippedCount > 0
             ? `没有新记录入库，${skippedCount} 条与已有账单重复或无效`
-            : '未能从文件中识别到有效账单记录，请检查文件格式与表头',
+            : '未能从文件中识别到有效账单记录，请检查表头与格式',
           'warning'
         );
+      } else if (isCSV) {
+        const label = result.importType === 'generic' ? '账单' : '支付宝/微信账单';
+        window.CoinFlowUtils.showToast(`成功导入 ${result.successCount} 条${label}${categoryText}${skippedText}${autoSwitchText}`, 'success');
       } else {
-        window.CoinFlowUtils.triggerHaptic('success');
-        if (isCSV) {
-          const label = result.importType === 'generic' ? '账单' : '支付宝/微信账单';
-          window.CoinFlowUtils.showToast(`成功导入 ${result.successCount} 条${label}${categoryText}${skippedText}`, 'success');
-        } else {
-          window.CoinFlowUtils.showToast(`成功导入 ${result.successCount} 条账单 (${result.sheetsCount} 个表)${categoryText}${skippedText}`, 'success');
-        }
+        window.CoinFlowUtils.showToast(`成功导入 ${result.successCount} 条账单 (${result.sheetsCount} 个表)${categoryText}${skippedText}${autoSwitchText}`, 'success');
       }
 
       inputFile.value = '';
@@ -245,203 +166,222 @@
       window.CoinFlowUtils.events.emit('dataChanged');
     } catch (err) {
       console.error('导入失败:', err);
-      window.CoinFlowUtils.showToast(err.message || '解析导入失败，请检查文件格式', 'error');
+      window.CoinFlowUtils.showToast(err && err.message ? err.message : '解析导入失败，请检查文件格式', 'error');
       inputFile.value = '';
     } finally {
       isImporting = false;
       if (btnImport) btnImport.disabled = false;
+      if (importLabel) importLabel.textContent = '导入';
     }
   }
 
-  /**
-   * 处理账单导出 (支持多格式)
-   */
   async function handleExport(format) {
+    if (isExporting) return;
     const year = window.CoinFlowState.currentYear;
     const month = window.CoinFlowState.currentMonth;
 
+    isExporting = true;
+    const exportLabel = btnExport ? btnExport.querySelector('span') : null;
+    if (btnExport) btnExport.disabled = true;
+    if (exportLabel) exportLabel.textContent = '导出中…';
+
     try {
+      if (format === 'json') {
+        const snapshot = await window.CoinFlowDB.exportLedgerSnapshot();
+        const today = window.CoinFlowUtils.getTodayDateString();
+        const payload = JSON.stringify(snapshot, null, 2);
+        const saved = await window.CoinFlowRuntime.saveFile({
+          defaultPath: `CoinFlow_完整备份_${today}.json`,
+          content: payload,
+          mimeType: 'application/json;charset=utf-8',
+          filters: [{ name: 'JSON 账本备份', extensions: ['json'] }]
+        });
+        if (saved) {
+          const totalCount = Array.isArray(snapshot.transactions) ? snapshot.transactions.length : 0;
+          window.CoinFlowUtils.showToast(`已导出完整账本备份（共 ${totalCount} 笔记录）`, 'success');
+        }
+        return;
+      }
+
+      const monthTxs = await window.CoinFlowDB.getTransactionsByMonth(year, month);
+      if (monthTxs.length === 0) {
+        window.CoinFlowUtils.showToast(`${year}年${String(month).padStart(2, '0')}月暂无账单记录，无需导出`, 'warning');
+        return;
+      }
+
       let exported = false;
       if (format === 'excel') {
-        window.CoinFlowUtils.showToast('正在生成 Excel 文件...', 'info');
         exported = await window.CoinFlowExcel.exportToExcel(year, month);
       } else if (format === 'csv') {
-        window.CoinFlowUtils.showToast('正在生成 CSV 文件...', 'info');
         exported = await window.CoinFlowExcel.exportToCSV(year, month);
       } else if (format === 'html') {
-        window.CoinFlowUtils.showToast('正在生成 HTML 报告...', 'info');
         exported = await window.CoinFlowExportHTML.exportToHTML(year, month);
       }
+
       if (exported) {
-        window.CoinFlowUtils.triggerHaptic('success');
-        window.CoinFlowUtils.showToast('账单导出成功', 'success');
-      } else {
-        window.CoinFlowUtils.showToast('已取消导出', 'info');
+        window.CoinFlowUtils.showToast(`已导出 ${year}年${String(month).padStart(2, '0')}月账单（${monthTxs.length} 笔）`, 'success');
       }
     } catch (err) {
       console.error('导出失败:', err);
       window.CoinFlowUtils.showToast('导出失败，请重试', 'error');
+    } finally {
+      isExporting = false;
+      if (btnExport) btnExport.disabled = false;
+      if (exportLabel) exportLabel.textContent = '导出';
     }
   }
 
-  /**
-   * 数据加载并渲染明细列表
-   */
-  async function render() {
-    const year = window.CoinFlowState.currentYear;
-    const month = window.CoinFlowState.currentMonth;
+  function attachCategoryWheel(hiddenInput, triggerBtn, categoryEntries, onCategoryChanged) {
+    const Wheel = window.CoinFlowWheelPicker;
+    if (!Wheel || !hiddenInput || !triggerBtn) return () => {};
 
-    try {
-      const transactions = await window.CoinFlowDB.getTransactionsByMonth(year, month);
-      
-      // 1. 根据分类筛选
-      let filteredTxs = transactions;
-      if (currentCategoryFilter !== 'all') {
-        filteredTxs = transactions.filter(tx => tx.category === currentCategoryFilter);
+    const popover = document.createElement('div');
+    popover.className = 'wheel-popover category-wheel-popover glass-surface';
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', '滚轮选择消费类别');
+    popover.hidden = true;
+
+    const header = document.createElement('div');
+    header.className = 'wheel-popover-header';
+    const title = document.createElement('span');
+    title.className = 'wheel-popover-title';
+    title.textContent = '选择消费类别';
+    const preview = document.createElement('span');
+    preview.className = 'wheel-popover-preview';
+    header.appendChild(title);
+    header.appendChild(preview);
+
+    const items = categoryEntries.map(([key, cat]) => ({
+      value: key,
+      emoji: cat.emoji || '🏷️',
+      label: cat.deleted ? `${cat.name}（已删除）` : cat.name
+    }));
+
+    function syncTriggerDisplay(val) {
+      const matched = items.find((item) => item.value === val) || items[0];
+      if (!matched) return;
+      const emojiEl = triggerBtn.querySelector('[data-cat-emoji]');
+      const labelEl = triggerBtn.querySelector('[data-cat-label]');
+      if (emojiEl) emojiEl.textContent = matched.emoji;
+      if (labelEl) labelEl.textContent = matched.label;
+      preview.textContent = `${matched.emoji} ${matched.label}`;
+    }
+
+    const col = Wheel.createColumn({
+      items,
+      value: hiddenInput.value,
+      ariaLabel: '消费类别列表',
+      className: 'wheel-col-category',
+      onChange(val) {
+        if (hiddenInput.value !== val) {
+          hiddenInput.value = val;
+          hiddenInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        syncTriggerDisplay(val);
+        if (typeof onCategoryChanged === 'function') onCategoryChanged(val);
+      },
+      onCommit() {
+        close();
       }
-      if (searchTerm) {
-        filteredTxs = filteredTxs.filter(tx => {
-          const cat = window.CoinFlowCategories.getCategory(tx.category);
-          const searchable = `${tx.note || ''} ${cat.name || ''} ${tx.date || ''}`.toLowerCase();
-          return searchable.includes(searchTerm);
-        });
+    });
+
+    const wheelGroup = Wheel.createWheelGroup([col]);
+
+    const footer = document.createElement('div');
+    footer.className = 'wheel-popover-footer wheel-popover-footer-end';
+    const doneBtn = document.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.className = 'wheel-footer-btn primary';
+    doneBtn.textContent = '完成';
+    doneBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      close();
+    });
+    footer.appendChild(doneBtn);
+
+    popover.appendChild(header);
+    popover.appendChild(wheelGroup);
+    popover.appendChild(footer);
+    popover.addEventListener('click', (e) => e.stopPropagation());
+    document.body.appendChild(popover);
+
+    function reposition() {
+      if (popover.hidden) return;
+      Wheel.positionPopover(popover, triggerBtn, { align: 'left', margin: 12, gap: 8 });
+    }
+
+    function open() {
+      col.setValue(hiddenInput.value, { silent: true, smooth: false });
+      syncTriggerDisplay(hiddenInput.value);
+      popover.hidden = false;
+      popover.classList.add('is-open');
+      triggerBtn.setAttribute('aria-expanded', 'true');
+      reposition();
+      col.syncPosition();
+      requestAnimationFrame(() => {
+        reposition();
+        col.syncPosition();
+      });
+    }
+
+    function close() {
+      if (popover.hidden) return;
+      popover.hidden = true;
+      popover.classList.remove('is-open');
+      triggerBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    const onTriggerClick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (popover.hidden) open();
+      else close();
+    };
+    const onDocClick = (e) => {
+      if (popover.hidden) return;
+      if (popover.contains(e.target) || triggerBtn.contains(e.target)) return;
+      close();
+    };
+    const onDocKeydown = (e) => {
+      if (e.key === 'Escape' && !popover.hidden) {
+        e.stopPropagation();
+        close();
       }
+    };
+    const onResize = () => reposition();
 
-      // 2. 根据排序类型排序
-      if (currentSortType === 'amount-desc') {
-        filteredTxs.sort((a, b) => b.amount - a.amount);
-      } else {
-        // 默认 time-desc，db.js 出来的已经是日期最新优先，若是相同日期，ID更大（即创建时间更晚）优先
-        filteredTxs.sort((a, b) => {
-          if (a.date !== b.date) {
-            return b.date.localeCompare(a.date);
-          }
-          return (b.createdAt || 0) - (a.createdAt || 0);
-        });
-      }
+    triggerBtn.setAttribute('aria-haspopup', 'dialog');
+    triggerBtn.setAttribute('aria-expanded', 'false');
+    triggerBtn.addEventListener('click', onTriggerClick);
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onDocKeydown);
+    window.addEventListener('resize', onResize);
 
-      // 3. 计算月度汇总数据并渲染（收敛到分位，与顶栏/统计页的口径一致）
-      let totalSpent = 0;
-      filteredTxs.forEach(tx => totalSpent += tx.amount);
-      totalSpent = parseFloat(totalSpent.toFixed(2));
+    syncTriggerDisplay(hiddenInput.value);
 
-      // 计算当前月份的天数
-      const totalDays = new Date(year, month, 0).getDate();
-      const avgSpent = totalSpent / totalDays;
+    return () => {
+      close();
+      triggerBtn.removeEventListener('click', onTriggerClick);
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onDocKeydown);
+      window.removeEventListener('resize', onResize);
+      col.destroy();
+      popover.remove();
+    };
+  }
 
-      monthSpentText.textContent = window.CoinFlowUtils.formatAmount(totalSpent);
-      monthCountText.textContent = filteredTxs.length;
-      monthAvgText.textContent = window.CoinFlowUtils.formatAmount(avgSpent);
-
-      // 4. 按日期分组渲染 (如果是“时间降序”就按天分组，如果是“金额降序”则直接平铺列表)
-      listContainer.innerHTML = '';
-
-      if (filteredTxs.length === 0) {
-        listContainer.innerHTML = `
-          <div class="glass-card" style="text-align:center; padding: 40px 20px; color:var(--text-secondary); font-size:13px;">
-            当月尚无符合筛选条件的账单数据
-          </div>
-        `;
-        return;
-      }
-
-      if (currentSortType === 'time-desc') {
-        // 按日期分组
-        const grouped = {};
-        filteredTxs.forEach(tx => {
-          if (!grouped[tx.date]) grouped[tx.date] = [];
-          grouped[tx.date].push(tx);
-        });
-
-        Object.keys(grouped).sort((a, b) => b.localeCompare(a)).forEach(dateStr => {
-          const txs = grouped[dateStr];
-          const daySpent = txs.reduce((sum, item) => sum + item.amount, 0);
-
-          const groupCard = document.createElement('div');
-          groupCard.className = 'surface-card transaction-day-card';
-          
-          let listHtml = '';
-          txs.forEach(tx => {
-            const cat = window.CoinFlowCategories.getCategory(tx.category);
-            const label = window.CoinFlowUtils.escapeHtml(tx.note || cat.name);
-            listHtml += `
-              <div class="tx-item-row" data-id="${tx.id}" role="button" tabindex="0" aria-label="编辑账单：${label} ¥${tx.amount.toFixed(2)}">
-                <div class="tx-left">
-                  ${window.CoinFlowCategories.iconHtml(cat)}
-                  <div>
-                    <div class="tx-note-text">${label}</div>
-                  </div>
-                </div>
-                <div class="tx-amount">-¥${tx.amount.toFixed(2)}</div>
-              </div>
-            `;
-          });
-
-          groupCard.innerHTML = `
-            <div class="transaction-day-header">
-              <div>${window.CoinFlowUtils.formatFriendlyDate(dateStr)} <span>(${dateStr})</span></div>
-              <div>日支出 <strong>¥${daySpent.toFixed(2)}</strong></div>
-            </div>
-            <div class="transaction-day-list">
-              ${listHtml}
-            </div>
-          `;
-          listContainer.appendChild(groupCard);
-        });
-
-      } else {
-        // 金额排序：直接渲染一个大列表卡片，不按日期分组
-        const groupCard = document.createElement('div');
-        groupCard.className = 'surface-card transaction-day-card';
-        
-        let listHtml = '';
-        filteredTxs.forEach(tx => {
-          const cat = window.CoinFlowCategories.getCategory(tx.category);
-          const label = window.CoinFlowUtils.escapeHtml(tx.note || cat.name);
-          listHtml += `
-            <div class="tx-item-row" data-id="${tx.id}" role="button" tabindex="0" aria-label="编辑账单：${label} ¥${tx.amount.toFixed(2)}">
-              <div class="tx-left">
-                ${window.CoinFlowCategories.iconHtml(cat)}
-                <div>
-                  <div class="tx-note-text">${label}</div>
-                  <div class="tx-subtitle">${tx.date}</div>
-                </div>
-              </div>
-              <div class="tx-amount">-¥${tx.amount.toFixed(2)}</div>
-            </div>
-          `;
-        });
-        
-        groupCard.innerHTML = `<div class="transaction-day-list">${listHtml}</div>`;
-        listContainer.appendChild(groupCard);
-      }
-
-    } catch (err) {
-      console.error('渲染明细页失败:', err);
-      // 账本读取失败（IPC 超时/文件损坏且备份不可用）时不能只剩一个空白列表。
-      window.CoinFlowUtils.showToast('账单数据加载失败，请重试或重启应用', 'error');
-      if (listContainer) {
-        listContainer.innerHTML = `
-          <div class="glass-card" style="text-align:center; padding: 40px 20px; color:var(--text-secondary); font-size:13px;">
-            账单数据加载失败，请稍后重试
-          </div>
-        `;
-      }
+  function cleanupEditPickers() {
+    if (editDatePicker && typeof editDatePicker.destroy === 'function') {
+      editDatePicker.destroy();
+      editDatePicker = null;
+    }
+    if (typeof editCategoryWheelCleanup === 'function') {
+      editCategoryWheelCleanup();
+      editCategoryWheelCleanup = null;
     }
   }
 
-  function handleListClick(event) {
-    const row = event.target.closest('.tx-item-row');
-    if (!row || !listContainer.contains(row)) return;
-    openEditModal(row.dataset.id);
-  }
-
-  /**
-   * 打开账单修改弹窗 (极佳的闭环功能)
-   */
   async function openEditModal(txId) {
-    window.CoinFlowUtils.triggerHaptic('light');
-
     try {
       const tx = await window.CoinFlowDB.getTransactionById(txId);
       if (!tx) return;
@@ -451,6 +391,7 @@
         clearTimeout(closeEditTimer);
         closeEditTimer = 0;
       }
+      cleanupEditPickers();
       if (editModalEl) {
         window.CoinFlowUtils.closeModal(editModalEl);
         editModalEl.remove();
@@ -464,38 +405,42 @@
       editModalEl = document.createElement('div');
       editModalEl.className = 'modal-overlay';
       editModalEl.id = 'modal-edit-transaction';
-      
-      // 分类选项的 HTML
-      let catOptionsHtml = '';
+
       const categoryEntries = window.CoinFlowCategories.getCategoryEntries();
       if (!categoryEntries.some(([key]) => key === tx.category)) {
         categoryEntries.push([tx.category, window.CoinFlowCategories.getCategory(tx.category)]);
       }
-      categoryEntries.forEach(([key, cat]) => {
-        const selected = tx.category === key ? 'selected' : '';
-        const label = cat.deleted ? `${cat.name}（已删除）` : cat.name;
-        catOptionsHtml += `<option value="${window.CoinFlowUtils.escapeHtml(key)}" ${selected}>${window.CoinFlowUtils.escapeHtml(cat.emoji)} ${window.CoinFlowUtils.escapeHtml(label)}</option>`;
-      });
+      const currentCat = window.CoinFlowCategories.getCategory(tx.category);
+      const currentCatLabel = currentCat.deleted ? `${currentCat.name}（已删除）` : currentCat.name;
 
       editModalEl.innerHTML = `
-        <div class="bottom-sheet">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h2 style="font-size: 16px; font-weight: 700; color: #fff;">修改记账</h2>
-            <button id="btn-close-edit-modal" aria-label="关闭" style="background: none; font-size: 20px; color: var(--text-secondary);">×</button>
+        <div class="bottom-sheet desktop-modal edit-tx-modal glass-modal" role="dialog" aria-modal="true" aria-labelledby="modal-edit-title">
+          <div class="modal-header">
+            <h2 id="modal-edit-title">修改记账</h2>
+            <button id="btn-close-edit-modal" class="icon-button" type="button" aria-label="关闭">×</button>
           </div>
 
           <form id="form-edit-transaction">
-            <div class="form-group" style="margin-bottom: 12px;">
+            <div class="form-group">
               <label for="edit-amount">消费金额 (元)</label>
               <input type="text" inputmode="decimal" id="edit-amount" class="form-input" value="${Number(tx.amount).toFixed(2)}" required>
             </div>
 
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
+            <div class="modal-grid">
               <div class="form-group">
-                <label for="edit-category">类别</label>
-                <select id="edit-category" class="form-input" style="background:rgba(255,255,255,0.04); border-color:var(--glass-border); color:#fff;">
-                  ${catOptionsHtml}
-                </select>
+                <label id="edit-category-label">消费类别</label>
+                <input type="hidden" id="edit-category" value="${window.CoinFlowUtils.escapeHtml(tx.category)}">
+                <button type="button" id="edit-category-trigger" class="date-field date-field-full category-wheel-trigger" aria-labelledby="edit-category-label">
+                  <span class="category-wheel-value">
+                    <span class="category-wheel-emoji" data-cat-emoji>${window.CoinFlowUtils.escapeHtml(currentCat.emoji || '🏷️')}</span>
+                    <span data-cat-label>${window.CoinFlowUtils.escapeHtml(currentCatLabel)}</span>
+                  </span>
+                  <span class="date-field-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24">
+                      <path d="m7 10 5 5 5-5"></path>
+                    </svg>
+                  </span>
+                </button>
               </div>
               <div class="form-group">
                 <label id="edit-date-label">日期</label>
@@ -513,90 +458,126 @@
               </div>
             </div>
 
-            <div class="form-group" style="margin-bottom: 20px;">
+            <div class="form-group">
               <label for="edit-note">备注</label>
-              <input type="text" id="edit-note" class="form-input" value="${safeNote}" placeholder="添加备注..." maxlength="40">
+              <div class="note-autocomplete-anchor">
+                <input type="text" id="edit-note" class="form-input" value="${safeNote}" placeholder="添加备注..." maxlength="40" autocomplete="off">
+                <div id="edit-note-suggestions" class="note-suggestions-popover glass-surface" role="listbox" aria-label="智能备注联想" hidden></div>
+              </div>
             </div>
 
-            <div style="display:flex; gap:10px;">
-              <button id="btn-delete-tx" type="button" class="btn-secondary" style="flex:1; border-color:rgba(244,67,54,0.4); color:#EF5350; background:rgba(244,67,54,0.06); padding:10px;">
-                🗑️ 删除
-              </button>
-              <button id="btn-update-tx" type="button" class="btn-primary" style="flex:2; padding:10px;">
-                ✓ 保存修改
-              </button>
+            <div class="modal-action-row">
+              <button id="btn-delete-tx" type="button" class="btn-secondary danger-outline-btn">删除</button>
+              <button id="btn-update-tx" type="button" class="btn-primary">保存修改</button>
             </div>
           </form>
         </div>
       `;
 
       document.body.appendChild(editModalEl);
-      // 统一的弹窗无障碍管理：role=dialog/焦点进入/Tab 圈禁/Escape 与遮罩点击关闭/焦点还原
       window.CoinFlowUtils.openModal(editModalEl, { initialFocus: '#edit-amount' });
 
-      // 绑定事件
       document.getElementById('btn-close-edit-modal').onclick = closeEditModal;
       document.getElementById('btn-delete-tx').onclick = () => handleDelete(txId);
       document.getElementById('btn-update-tx').onclick = () => handleUpdate(txId);
+
       const amountInput = document.getElementById('edit-amount');
-      amountInput.addEventListener('input', () => normalizeEditAmountWhileTyping(amountInput));
-      amountInput.addEventListener('blur', () => normalizeEditAmountOnBlur(amountInput));
+      const categoryInput = document.getElementById('edit-category');
+      const categoryTrigger = document.getElementById('edit-category-trigger');
+      const editNoteInput = document.getElementById('edit-note');
+      const editSuggestBox = document.getElementById('edit-note-suggestions');
+
+      window.CoinFlowUtils.bindAmountInput(amountInput);
       amountInput.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           handleUpdate(txId);
         }
       });
-      // 备注框 Enter 与金额框一致 = 保存；Escape 由全局弹窗管理统一处理
-      document.getElementById('edit-note').addEventListener('keydown', (event) => {
+
+      async function refreshEditSuggestions() {
+        if (!window.CoinFlowNoteMemory || !editSuggestBox) return;
+        const query = editNoteInput.value.trim();
+        const [allTxs, notePrefs] = await Promise.all([
+          window.CoinFlowDB.getAllTransactions(),
+          window.CoinFlowDB.getNotePrefs ? window.CoinFlowDB.getNotePrefs() : Promise.resolve({})
+        ]);
+        const list = window.CoinFlowNoteMemory.getCategorySuggestions(allTxs, categoryInput.value, {
+          query,
+          limit: 5,
+          notePrefs
+        }).filter(item => item.text.toLowerCase() !== query.toLowerCase());
+        if (list.length === 0 || (!query && !list.some(i => i.source === 'custom' || i.source === 'memory'))) {
+          editSuggestBox.hidden = true;
+          return;
+        }
+        editSuggestBox.innerHTML = '';
+        list.forEach((item) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'note-suggestion-item';
+          const meta = item.source === 'custom'
+            ? '自定义置顶'
+            : (item.source === 'memory' ? `历史 ${item.count} 次` : '推荐');
+          btn.innerHTML = `
+            <span class="suggestion-text">${window.CoinFlowUtils.escapeHtml(item.text)}</span>
+            <span class="suggestion-meta">${meta}</span>
+          `;
+          btn.addEventListener('mousedown', (event) => {
+            event.preventDefault();
+            editNoteInput.value = item.text;
+            editSuggestBox.hidden = true;
+          });
+          editSuggestBox.appendChild(btn);
+        });
+        editSuggestBox.hidden = false;
+      }
+
+      editCategoryWheelCleanup = attachCategoryWheel(
+        categoryInput,
+        categoryTrigger,
+        categoryEntries,
+        () => {
+          if (editSuggestBox && !editSuggestBox.hidden) refreshEditSuggestions();
+        }
+      );
+
+      editNoteInput.addEventListener('input', refreshEditSuggestions);
+      editNoteInput.addEventListener('blur', () => {
+        window.setTimeout(() => {
+          if (editSuggestBox) editSuggestBox.hidden = true;
+        }, 160);
+      });
+      editNoteInput.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           handleUpdate(txId);
         }
       });
+
       if (window.CoinFlowDatePicker) {
-        window.CoinFlowDatePicker.attach(document.getElementById('edit-date'), {
+        editDatePicker = window.CoinFlowDatePicker.attach(document.getElementById('edit-date'), {
           trigger: document.getElementById('edit-date-trigger')
         });
       }
-
     } catch (e) {
       console.error(e);
     }
   }
 
-  function normalizeEditAmountWhileTyping(input) {
-    const cursorIndex = input.selectionStart === null ? input.value.length : input.selectionStart;
-    const normalized = window.CoinFlowUtils.normalizeAmountText(input.value, cursorIndex);
-    if (input.value === normalized.value) return;
-    input.value = normalized.value;
-    if (typeof input.setSelectionRange === 'function') {
-      input.setSelectionRange(normalized.cursor, normalized.cursor);
-    }
-  }
-
-  function normalizeEditAmountOnBlur(input) {
-    const normalized = window.CoinFlowUtils.normalizeAmountForStorage(input.value);
-    if (!normalized) return;
-    input.value = normalized;
-  }
-
   function closeEditModal() {
+    cleanupEditPickers();
     if (!editModalEl) return;
-    if (closeEditTimer) {
-      clearTimeout(closeEditTimer);
-    }
+    if (closeEditTimer) clearTimeout(closeEditTimer);
     const modalToRemove = editModalEl;
     editModalEl = null;
     window.CoinFlowUtils.closeModal(modalToRemove);
-    closeEditTimer = setTimeout(() => {
+    closeEditTimer = window.setTimeout(() => {
       modalToRemove.remove();
       closeEditTimer = 0;
-    }, 300);
+    }, 260);
   }
 
-  // 修改保存（isSavingEdit 防重复提交，与 add-record/budget/category-manager 一致）
-  let isSavingEdit = false;
   async function handleUpdate(txId) {
     if (isSavingEdit) return;
     const amountInput = document.getElementById('edit-amount');
@@ -623,16 +604,12 @@
         date,
         note
       });
-      window.CoinFlowUtils.triggerHaptic('success');
       closeEditModal();
       const targetDate = updated && updated.date ? updated.date : date;
       const [targetYear, targetMonth] = targetDate.split('-').map(Number);
       const crossedMonth = targetYear !== window.CoinFlowState.currentYear || targetMonth !== window.CoinFlowState.currentMonth;
       if (crossedMonth && typeof window.setCoinFlowMonth === 'function') {
         window.setCoinFlowMonth(targetYear, targetMonth);
-        if (typeof window.navigateToPage === 'function') {
-          window.navigateToPage('transactions');
-        }
         window.CoinFlowUtils.showToast(`账单已移至 ${targetYear}年${String(targetMonth).padStart(2, '0')}月`, 'success');
       } else {
         window.CoinFlowUtils.showToast('账单修改成功', 'success');
@@ -646,7 +623,6 @@
     }
   }
 
-  // 删除确认（应用内弹窗；原生 confirm 在 Electron 下会导致窗口失焦无法输入）
   async function handleDelete(txId) {
     const confirmed = await window.CoinFlowUtils.showConfirm('确认删除这笔账单记录吗？', {
       okText: '删除',
@@ -656,18 +632,16 @@
 
     try {
       await window.CoinFlowDB.deleteTransaction(txId);
-      window.CoinFlowUtils.triggerHaptic('warning');
       window.CoinFlowUtils.showToast('账单已删除', 'success');
       closeEditModal();
       window.CoinFlowUtils.events.emit('dataChanged');
-    } catch (e) {
+    } catch {
       window.CoinFlowUtils.showToast('删除失败', 'error');
     }
   }
 
-  // 暴露组件 API
   window.CoinFlowTransactions = {
     init,
-    render
+    openEditModal
   };
 })();
